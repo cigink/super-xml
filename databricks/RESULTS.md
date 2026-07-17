@@ -112,6 +112,30 @@ tar archive / files-as-rows Delta landing table / Auto Loader at ingest).
 For scale: the same 10 GB as large files parses in ~13 s (813 MB/s) — the
 remaining ~9 min is nearly pure per-file overhead.
 
+### binaryFile + mapInArrow hybrid: the winning drop-in fix
+
+Same 65,536 small files, no manifest, no packing — let Spark's JVM-side
+`binaryFile` source do the listing + file reads (its own natively-parallel
+I/O path, bypassing our Python-side `open()` entirely), then stream each
+file's raw bytes through the Rust parser via `mapInArrow` (Arrow batches,
+GIL released during the native parse):
+
+| variant | parse time | files/s | vs. sequential |
+|---|---|---|---|
+| manifest, sequential reads | 758.9 s | 86 | 1.0x |
+| manifest + 32-way concurrent reads | 545.2 s | 120 | 1.4x |
+| **binaryFile + mapInArrow hybrid** | **237.2 s** | **276.3** | **3.2x** |
+
+`record_count: 327,680` — exactly 65,536 x 5, correctness unaffected.
+
+This confirms the earlier diagnosis: the FUSE Volume mount was serializing
+per-open work *beneath* our Python threads, capping client-side concurrency
+at ~1.4x regardless of thread count. Routing reads through the JVM's own I/O
+path removes that ceiling. Net improvement start-to-finish on this workload:
+"doesn't complete in 34 min" (no manifest) -> 758.9s -> 545.2s -> **237.2s**,
+roughly 9x, with no manifest table, packing, or upstream changes required —
+the best drop-in fix for small files found so far.
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core
