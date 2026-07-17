@@ -1,0 +1,276 @@
+//! Byte-range splittable XML record parsing for distributed engines.
+//!
+//! The distributed story (Spark's `partitions()` + `read()`) hands each task
+//! a *byte range* of a large XML file, not a whole document. This crate turns
+//! such a range into a set of parsed records, reusing `xml_dom_compress`'s
+//! hardened succinct parser verbatim — no fork of the parser, no second
+//! codebase to keep correct.
+//!
+//! The trick that makes that possible: a byte range starts and ends
+//! mid-document (no single root, truncated head/tail). Rather than teach the
+//! core parser to tolerate fragments, we **realign the range to whole record
+//! boundaries and wrap the result in a synthetic root**, producing a
+//! well-formed document the existing `succinct::parse` accepts as-is. All of
+//! Phase 1-4's work (namespaces, entities incl. the Latin-1 table, UTF-8
+//! validation, error offsets, fuzzing) carries over for free.
+//!
+//! Record ownership across partitions follows the standard Hadoop
+//! `XmlInputFormat` contract: a partition `[start, end)` owns exactly the
+//! records whose **opening tag begins** within `[start, end)`. It reads from
+//! the first record-open at/after `start`, and — for a record straddling the
+//! upper edge — past `end` until that record's owner (the next partition)
+//! would begin. This guarantees every record is parsed by exactly one
+//! partition: no loss, no duplication. The split-merge parity test at the
+//! bottom is the proof.
+
+use xml_dom_compress::succinct::{self, ParseError, SuccinctDom};
+
+const SYNTH_OPEN: &[u8] = b"<__succinct_partition_root__>";
+const SYNTH_CLOSE: &[u8] = b"</__succinct_partition_root__>";
+
+/// Position of the first record-opening tag (`<rowTag` followed by
+/// whitespace, `>`, or `/`) at or after `from`. The trailing-char check
+/// prevents `rowTag="rec"` from matching `<record>`.
+fn find_record_start(doc: &[u8], row_tag: &str, from: usize) -> Option<usize> {
+    let mut needle = Vec::with_capacity(row_tag.len() + 1);
+    needle.push(b'<');
+    needle.extend_from_slice(row_tag.as_bytes());
+    let n = needle.len();
+    let mut i = from;
+    while i + n < doc.len() {
+        if &doc[i..i + n] == needle.as_slice() {
+            let after = doc[i + n];
+            if after == b'>' || after == b'/' || after.is_ascii_whitespace() {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Byte offset just past the last record-closing tag (`</rowTag>`) at or
+/// after `from` — used only for the final partition, which has no following
+/// record-open to bound against.
+fn find_last_record_close_end(doc: &[u8], row_tag: &str, from: usize) -> Option<usize> {
+    let mut needle = Vec::with_capacity(row_tag.len() + 3);
+    needle.extend_from_slice(b"</");
+    needle.extend_from_slice(row_tag.as_bytes());
+    needle.push(b'>');
+    let n = needle.len();
+    let mut last = None;
+    let mut i = from;
+    while i + n <= doc.len() {
+        if &doc[i..i + n] == needle.as_slice() {
+            last = Some(i + n);
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    last
+}
+
+/// The `[start_byte, end_byte)` slice of `doc` containing exactly the whole
+/// records this partition owns, or `None` if it owns no complete record.
+fn owned_slice(doc: &[u8], row_tag: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let rs0 = find_record_start(doc, row_tag, start)?;
+    // Upper bound: the first record-open at/after `end` is the first record
+    // this partition does NOT own — slice up to (not including) it. If there
+    // is none, this is the final partition: slice to the last record-close.
+    let slice_end = match find_record_start(doc, row_tag, end) {
+        Some(next_owner) => next_owner,
+        None => find_last_record_close_end(doc, row_tag, rs0)?,
+    };
+    (slice_end > rs0).then_some((rs0, slice_end))
+}
+
+/// Parse the records this partition owns out of the byte range `[start, end)`
+/// of `doc`, returning them as children of a synthetic root node (id 0).
+///
+/// A partition owning no complete record yields an empty document (root with
+/// no children) rather than an error — the common, expected case for a range
+/// that falls entirely inside one giant record, or in inter-record padding.
+pub fn parse_partition(
+    doc: &[u8],
+    row_tag: &str,
+    start: usize,
+    end: usize,
+) -> Result<SuccinctDom, ParseError> {
+    let slice = owned_slice(doc, row_tag, start, end);
+    let body_len = slice.map_or(0, |(s, e)| e - s);
+    let mut wrapped = Vec::with_capacity(SYNTH_OPEN.len() + SYNTH_CLOSE.len() + body_len);
+    wrapped.extend_from_slice(SYNTH_OPEN);
+    if let Some((s, e)) = slice {
+        wrapped.extend_from_slice(&doc[s..e]);
+    }
+    wrapped.extend_from_slice(SYNTH_CLOSE);
+    succinct::parse(&wrapped[..])
+}
+
+/// Canonical structural signature of a subtree — tag, sorted attributes,
+/// own text, and recursively its children. Used by the parity test (and a
+/// stand-in for real column extraction) to compare records for equality
+/// independent of how the document was split.
+pub fn subtree_signature(dom: &SuccinctDom, node: u32) -> String {
+    let mut out = String::new();
+    write_signature(dom, node, &mut out);
+    out
+}
+
+fn write_signature(dom: &SuccinctDom, node: u32, out: &mut String) {
+    out.push('<');
+    out.push_str(dom.tag_name(node));
+    let mut attrs: Vec<String> = dom.attrs(node).map(|(k, v)| format!("{k}={v}")).collect();
+    attrs.sort();
+    for a in &attrs {
+        out.push(' ');
+        out.push_str(a);
+    }
+    out.push('>');
+    out.push_str(dom.text(node));
+    let mut child = dom.first_child(node);
+    while let Some(c) = child {
+        write_signature(dom, c, out);
+        child = dom.next_sibling(c);
+    }
+    out.push_str("</");
+    out.push_str(dom.tag_name(node));
+    out.push('>');
+}
+
+/// Signatures of the top-level records — the children of the root whose tag
+/// is `row_tag`, in document order.
+///
+/// Filtering by tag matters: a partition's byte slice can contain top-level
+/// siblings that are *not* records (a `<record>` next to `<rec>`, or in a
+/// real feed, stray elements between records). Boundary *detection* already
+/// ignores non-`row_tag` elements, so each such stray is attributed to
+/// exactly one partition's slice and never duplicated — but extraction must
+/// still select only the actual records, exactly as a whole-document reader
+/// filtering its root's children by tag would.
+pub fn records_of(dom: &SuccinctDom, row_tag: &str) -> Vec<String> {
+    let mut recs = Vec::new();
+    let mut child = dom.first_child(0);
+    while let Some(c) = child {
+        if dom.tag_name(c) == row_tag {
+            recs.push(subtree_signature(dom, c));
+        }
+        child = dom.next_sibling(c);
+    }
+    recs
+}
+
+#[cfg(feature = "python")]
+mod python {
+    use pyo3::prelude::*;
+
+    /// Parse one partition's byte range and return its record signatures.
+    /// (v1 stand-in for Arrow-batch column extraction — establishes the
+    /// PyO3 boundary and GIL-release pattern; real extraction lands next.)
+    #[pyfunction]
+    fn parse_partition_records(
+        py: Python<'_>,
+        doc: Vec<u8>,
+        row_tag: String,
+        start: usize,
+        end: usize,
+    ) -> PyResult<Vec<String>> {
+        // `doc` is owned (copied from Python bytes), so releasing the GIL
+        // during the native parse is sound — no borrow into Python memory.
+        py.allow_threads(|| {
+            let dom = crate::parse_partition(&doc, &row_tag, start, end)
+                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            Ok(crate::records_of(&dom, &row_tag))
+        })
+    }
+
+    #[pymodule]
+    fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(parse_partition_records, m)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOC: &[u8] = b"<db>\n\
+        <rec id=\"1\"><title>Alpha</title><year>2001</year></rec>\n\
+        <rec id=\"2\"><title>Beta</title></rec>\n\
+        <record id=\"x\"><title>NotARec</title></record>\n\
+        <rec id=\"3\"><title>Gamma &amp; Sons</title><year>2003</year></rec>\n\
+        </db>";
+
+    /// The `<rec>` records as the whole-document parse sees them — the ground
+    /// truth the split parses must reproduce exactly. Filtering by "rec"
+    /// excludes the `<record>` decoy, exactly as the split side does.
+    fn whole_rec_records() -> Vec<String> {
+        let dom = succinct::parse(DOC).unwrap();
+        records_of(&dom, "rec")
+    }
+
+    /// Parse `DOC` as `n` contiguous, non-overlapping byte-range partitions
+    /// tiling `[0, len)`, concatenating each partition's records in order.
+    fn split_records(n: usize, row_tag: &str) -> Vec<String> {
+        let len = DOC.len();
+        let mut all = Vec::new();
+        for i in 0..n {
+            let start = i * len / n;
+            let end = if i == n - 1 { len } else { (i + 1) * len / n };
+            let dom = parse_partition(DOC, row_tag, start, end).unwrap();
+            all.extend(records_of(&dom, row_tag));
+        }
+        all
+    }
+
+    #[test]
+    fn whole_parse_sees_the_expected_records() {
+        let recs = whole_rec_records();
+        // exactly the 3 <rec>; the <record> decoy is excluded by the
+        // trailing-char boundary/tag check (proves "rec" != "record").
+        assert_eq!(recs.len(), 3);
+        assert!(recs[0].contains("Alpha"));
+        // "Gamma &amp; Sons" -> "Gamma&Sons": entity decoded, surrounding
+        // whitespace trimmed (documented trim_text-adjacent-to-entity behavior).
+        assert!(recs[2].contains("Gamma&Sons"));
+    }
+
+    #[test]
+    fn split_rec_matches_whole_across_partition_counts() {
+        let whole = whole_rec_records();
+        assert_eq!(whole.len(), 3);
+        for n in [1usize, 2, 3, 5, 7, 13, 50, DOC.len()] {
+            let split = split_records(n, "rec");
+            assert_eq!(
+                split, whole,
+                "split into {n} partitions did not reproduce the whole-parse records"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_cuts_landing_mid_tag_and_mid_entity_are_lossless() {
+        // Exhaustively cut at *every* byte offset as a 2-partition split;
+        // every cut point must still reproduce the exact record set — the
+        // strongest form of the parity guarantee (mid-tag, mid-attr,
+        // mid-entity, mid-text, everywhere).
+        let expected = whole_rec_records();
+        for cut in 0..=DOC.len() {
+            let a = parse_partition(DOC, "rec", 0, cut).unwrap();
+            let b = parse_partition(DOC, "rec", cut, DOC.len()).unwrap();
+            let mut got = records_of(&a, "rec");
+            got.extend(records_of(&b, "rec"));
+            assert_eq!(got, expected, "cut at byte {cut} lost or duplicated a record");
+        }
+    }
+
+    #[test]
+    fn partition_owning_no_record_yields_empty() {
+        // A range wholly inside the first record's <title> owns no record start.
+        let title_pos = DOC.windows(7).position(|w| w == b"<title>").unwrap();
+        let dom = parse_partition(DOC, "rec", title_pos, title_pos + 3).unwrap();
+        assert!(records_of(&dom, "rec").is_empty());
+    }
+}

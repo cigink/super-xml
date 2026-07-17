@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "xml-succinct"
+version = "0.1.0"
+description = "Distributed, splittable XML record parsing on the succinct DOM — a PySpark DataSource with no JVM native code (serverless-compatible)."
+requires-python = ">=3.9"
+dependencies = [
+    "pyarrow>=14.0",
+]
+
+[project.optional-dependencies]
+spark = ["pyspark>=4.0"]
+
+[tool.maturin]
+# Mixed Rust/Python: the compiled extension (_native) is built from the Rust
+# crate with the `python` feature; the pure-Python DataSource layer lives
+# under python/ and is packaged alongside it.
+features = ["python"]
+python-source = "python"
+module-name = "xml_succinct._native"
