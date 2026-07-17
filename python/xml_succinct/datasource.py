@@ -96,6 +96,10 @@ class _XmlSuccinctReader(DataSourceReader):
         self.row_tag = options["rowtag"]
         self.target = int(options.get("maxpartitionbytes", _DEFAULT_TARGET_BYTES))
         self.mem_budget = int(options.get("pertaskmemorybytes", 4 * 1024**3))
+        # Optional cap on how many files to read (deterministic: first N by
+        # sorted path). Handy for sampling and scaling experiments.
+        mf = options.get("maxfiles")
+        self.max_files = int(mf) if mf is not None else None
         self.schema_tuples = _parse_columns(options)
 
     # --- driver-side planning: the size-aware router --------------------
@@ -103,6 +107,8 @@ class _XmlSuccinctReader(DataSourceReader):
         from .fs import list_files_with_sizes
 
         files = list_files_with_sizes(self.options["path"])
+        if self.max_files is not None:
+            files = files[: self.max_files]
         has_tag = bool(self.row_tag)
         split_threshold = int(self.target * _SPLIT_FACTOR)
 

@@ -42,6 +42,31 @@ It wins 1.72x *despite* carrying that overhead — i.e. the succinct parser is
 fast enough to overcome the entire Python-worker penalty and still beat a
 mature JVM-native reader.
 
+## Scaling curve: many large files (the distributed win)
+
+100 server-side copies of the 1.8 GB file, read at increasing counts on one
+warm serverless cluster (`maxFiles` option), `count()` each:
+
+| files | data | records | time | aggregate throughput |
+|---|---|---|---|---|
+| 10 | 17.1 GB | 1,399,720 | 124.1 s | 141 MB/s |
+| 25 | 42.8 GB | 3,499,300 | 117.9 s | 372 MB/s |
+| 50 | 85.6 GB | 6,998,600 | 131.2 s | 668 MB/s |
+| 100 | 171.1 GB | 13,997,200 | 215.5 s | **813 MB/s** |
+
+- **Correctness holds exactly at scale**: 100 × 139,972 = 13,997,200 records,
+  zero loss across 171 GB / ~1,400 byte-range partitions.
+- **Throughput scales ~21x** vs the single-file run (38 → 813 MB/s). The single
+  1.8 GB file gave only ~7.5x concurrency (core-starved); many files provide
+  abundant parallelism and serverless autoscales into it. (10 files took
+  *longer* than 25 — at 10 files the cluster was underutilized.)
+- **Diminishing returns past 50 files** (668 → 813 MB/s for 2x the data) show
+  the run approaching the cluster's autoscale/core ceiling; a bigger cluster
+  would push it further. This is a linear-scaling design hitting a fixed
+  resource cap, not an algorithmic limit.
+- At 813 MB/s the distributed run is ~7x the single-node native parser
+  (~116 MB/s) — the distributed advantage you cannot get on one machine.
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core
