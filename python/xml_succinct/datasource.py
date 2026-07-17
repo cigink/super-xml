@@ -100,6 +100,12 @@ class _XmlSuccinctReader(DataSourceReader):
         # sorted path). Handy for sampling and scaling experiments.
         mf = options.get("maxfiles")
         self.max_files = int(mf) if mf is not None else None
+        # Concurrency for reading bin-packed small files within one task.
+        # Per-file opens are latency-bound (network round-trips to object
+        # storage), not CPU-bound, and both the read and the Rust parse
+        # release the GIL — so threads keep many opens in flight and give a
+        # large speedup on many-small-files. 1 = sequential (old behavior).
+        self.read_concurrency = int(options.get("readconcurrency", 32))
         # A precomputed file index, so we skip the (slow) directory listing +
         # per-file stat at read time. Two forms, auto-detected:
         #   - contains "/"  -> a single parquet index file (columns path,size),
@@ -187,9 +193,24 @@ class _XmlSuccinctReader(DataSourceReader):
         schema = self.schema_tuples
 
         if isinstance(partition, WholeFilePartition):
-            for path in partition.paths:
-                data = read_bytes(path)
-                yield parse_partition_arrow(data, tag, 0, len(data), schema)
+            paths = partition.paths
+            if self.read_concurrency <= 1 or len(paths) <= 1:
+                for path in paths:
+                    data = read_bytes(path)
+                    yield parse_partition_arrow(data, tag, 0, len(data), schema)
+            else:
+                # Read + parse files concurrently: opens are network-latency
+                # bound, and both read_bytes and parse_partition_arrow release
+                # the GIL, so this keeps many round-trips in flight at once.
+                from concurrent.futures import ThreadPoolExecutor
+
+                def work(path):
+                    data = read_bytes(path)
+                    return parse_partition_arrow(data, tag, 0, len(data), schema)
+
+                with ThreadPoolExecutor(max_workers=self.read_concurrency) as ex:
+                    for batch in ex.map(work, paths):
+                        yield batch
         elif isinstance(partition, RangePartition):
             data, base = read_range(partition.path, partition.start, partition.length, tag)
             lo = partition.start - base
