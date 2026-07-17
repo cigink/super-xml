@@ -25,6 +25,9 @@
 
 use xml_dom_compress::succinct::{self, ParseError, SuccinctDom};
 
+pub mod extract;
+pub use extract::{extract, Batch, ColumnData, ColumnSpec, ColumnType, Selector};
+
 const SYNTH_OPEN: &[u8] = b"<__succinct_partition_root__>";
 const SYNTH_CLOSE: &[u8] = b"</__succinct_partition_root__>";
 
@@ -161,13 +164,102 @@ pub fn records_of(dom: &SuccinctDom, row_tag: &str) -> Vec<String> {
     recs
 }
 
+// NOTE: this module is only compiled for the `python` feature (the maturin
+// wheel build) — `cargo test` never touches it, so the arrow/pyo3 code here
+// is not verified by the local Rust test suite. It's exercised by the
+// Python-side tests once `maturin develop` has built the extension.
 #[cfg(feature = "python")]
 mod python {
+    use std::sync::Arc;
+
+    use arrow::array::{
+        ArrayRef, BooleanArray, Float64Array, Int64Array, ListBuilder, StringArray, StringBuilder,
+    };
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::pyarrow::ToPyArrow;
+    use arrow::record_batch::RecordBatch;
     use pyo3::prelude::*;
 
-    /// Parse one partition's byte range and return its record signatures.
-    /// (v1 stand-in for Arrow-batch column extraction — establishes the
-    /// PyO3 boundary and GIL-release pattern; real extraction lands next.)
+    use crate::extract::{ColumnData, ColumnSpec, ColumnType, Selector};
+
+    /// A column spec as passed from Python: (name, kind, path, attr, ty) where
+    /// kind ∈ {"text","attr"}, ty ∈ {"utf8","int64","float64","bool","list_utf8"}.
+    type PyColumn = (String, String, Vec<String>, String, String);
+
+    fn to_spec((name, kind, path, attr, ty): PyColumn) -> PyResult<ColumnSpec> {
+        let selector = match kind.as_str() {
+            "text" => Selector::Text(path),
+            "attr" => Selector::Attr(path, attr),
+            other => return Err(pyo3::exceptions::PyValueError::new_err(format!("bad selector kind: {other}"))),
+        };
+        let ty = match ty.as_str() {
+            "utf8" => ColumnType::Utf8,
+            "int64" => ColumnType::Int64,
+            "float64" => ColumnType::Float64,
+            "bool" => ColumnType::Bool,
+            "list_utf8" => ColumnType::ListUtf8,
+            other => return Err(pyo3::exceptions::PyValueError::new_err(format!("bad column type: {other}"))),
+        };
+        Ok(ColumnSpec { name, selector, ty })
+    }
+
+    fn column_to_array(col: &ColumnData) -> ArrayRef {
+        match col {
+            ColumnData::Utf8(v) => Arc::new(StringArray::from_iter(v.iter().map(|o| o.as_deref()))),
+            ColumnData::Int64(v) => Arc::new(Int64Array::from(v.clone())),
+            ColumnData::Float64(v) => Arc::new(Float64Array::from(v.clone())),
+            ColumnData::Bool(v) => Arc::new(BooleanArray::from(v.clone())),
+            ColumnData::ListUtf8(lists) => {
+                let mut b = ListBuilder::new(StringBuilder::new());
+                for list in lists {
+                    for s in list {
+                        b.values().append_value(s);
+                    }
+                    b.append(true); // one (valid, possibly empty) list per record
+                }
+                Arc::new(b.finish())
+            }
+        }
+    }
+
+    fn field_of(name: &str, ty: ColumnType) -> Field {
+        let dt = match ty {
+            ColumnType::Utf8 => DataType::Utf8,
+            ColumnType::Int64 => DataType::Int64,
+            ColumnType::Float64 => DataType::Float64,
+            ColumnType::Bool => DataType::Boolean,
+            ColumnType::ListUtf8 => DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+        };
+        Field::new(name, dt, true)
+    }
+
+    /// Parse one partition's byte range and return an Arrow `RecordBatch` of
+    /// the projected columns — the hot path Spark's Python DataSource yields.
+    #[pyfunction]
+    fn parse_partition_arrow(
+        py: Python<'_>,
+        doc: Vec<u8>,
+        row_tag: String,
+        start: usize,
+        end: usize,
+        schema: Vec<PyColumn>,
+    ) -> PyResult<PyObject> {
+        let specs: Vec<ColumnSpec> = schema.into_iter().map(to_spec).collect::<PyResult<_>>()?;
+
+        // Heavy native work with the GIL released (doc is owned, no py borrow).
+        let batch = py.allow_threads(|| -> Result<_, String> {
+            let dom = crate::parse_partition(&doc, &row_tag, start, end).map_err(|e| e.to_string())?;
+            Ok(crate::extract(&dom, &row_tag, &specs))
+        }).map_err(pyo3::exceptions::PyValueError::new_err)?;
+
+        let fields: Vec<Field> = specs.iter().map(|s| field_of(&s.name, s.ty)).collect();
+        let arrays: Vec<ArrayRef> = batch.columns.iter().map(column_to_array).collect();
+        let rb = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        rb.to_pyarrow(py)
+    }
+
+    /// Debug helper: record signatures (no Arrow), kept for troubleshooting.
     #[pyfunction]
     fn parse_partition_records(
         py: Python<'_>,
@@ -176,8 +268,6 @@ mod python {
         start: usize,
         end: usize,
     ) -> PyResult<Vec<String>> {
-        // `doc` is owned (copied from Python bytes), so releasing the GIL
-        // during the native parse is sound — no borrow into Python memory.
         py.allow_threads(|| {
             let dom = crate::parse_partition(&doc, &row_tag, start, end)
                 .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -187,6 +277,7 @@ mod python {
 
     #[pymodule]
     fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(parse_partition_arrow, m)?)?;
         m.add_function(wrap_pyfunction!(parse_partition_records, m)?)?;
         Ok(())
     }

@@ -16,6 +16,9 @@ xml_dom_compress = { path = "../xml-dom-compress" }
 # `cargo test` never compiles it, so the core stays testable with no Python
 # dev headers / maturin present.
 pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
+# arrow's `pyarrow` feature hands RecordBatches to Python zero-copy via the
+# Arrow C Data Interface. Pinned alongside pyo3; only compiled for the wheel.
+arrow = { version = "53", features = ["pyarrow"], optional = true }
 
 [features]
-python = ["dep:pyo3"]
+python = ["dep:pyo3", "dep:arrow"]

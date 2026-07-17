@@ -34,10 +34,20 @@ Python + a CPython native extension — no JVM `.so`, so serverless allows it.
 | layer | state |
 |---|---|
 | Rust core `parse_partition` + split-merge parity tests | ✅ done, passing (`cargo test`) |
-| PyO3 binding (`_native`) | scaffolded (feature `python`); needs `maturin` build to verify |
-| Arrow-batch column extraction | ⏳ next (currently returns record signature strings) |
+| Column extraction (`extract`) + split-invariance test | ✅ done, passing (`cargo test`) |
+| Arrow `RecordBatch` conversion (arrow 53 + pyo3) | ✅ compiles (`cargo check --features python`); link needs `maturin` |
+| PyO3 binding (`_native`: `parse_partition_arrow`) | ✅ type-checks; wheel link pending (see build note) |
 | `partitions()` size-aware router (small/medium/huge/unsplittable) | ✅ implemented (`datasource.py`) |
 | Serverless end-to-end validation | ⏳ pending real cluster |
+
+### Build note (one real packaging item)
+
+`cargo check --features python` passes, so all Rust (incl. Arrow conversion)
+compiles. The wheel link needs a Python that pyo3 0.22 supports (≤ 3.13);
+this dev machine has 3.14, which pyo3 0.22 refuses. For the wheel: either bump
+`pyo3`/`arrow` to versions supporting 3.14, or build the wheel against Python
+3.13 (recommended — `abi3` for one wheel across versions). Not a code issue —
+verified by the clean `cargo check`.
 
 ## Build & test
 
