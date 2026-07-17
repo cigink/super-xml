@@ -12,9 +12,9 @@ Two entry points:
   on Databricks Serverless (unlike a JNI/JAR DataSource).
 """
 
-from ._native import parse_partition_records
+from ._native import parse_partition_arrow, parse_partition_records
 
-__all__ = ["parse_partition_records", "XmlSuccinctSource"]
+__all__ = ["parse_partition_arrow", "parse_partition_records", "XmlSuccinctSource"]
 
 
 def __getattr__(name):

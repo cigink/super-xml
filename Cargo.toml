@@ -15,7 +15,9 @@ xml_dom_compress = { path = "../xml-dom-compress" }
 # PyO3 is only pulled in when building the wheel (feature "python"); plain
 # `cargo test` never compiles it, so the core stays testable with no Python
 # dev headers / maturin present.
-pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
+# abi3-py39: build one stable-ABI wheel that runs on CPython 3.9+ (covers
+# Databricks serverless' 3.11/3.12), so we don't need a wheel per Python minor.
+pyo3 = { version = "0.22", features = ["extension-module", "abi3-py39"], optional = true }
 # arrow's `pyarrow` feature hands RecordBatches to Python zero-copy via the
 # Arrow C Data Interface. Pinned alongside pyo3; only compiled for the wheel.
 arrow = { version = "53", features = ["pyarrow"], optional = true }
