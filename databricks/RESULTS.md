@@ -92,6 +92,26 @@ individual files** on cloud storage. A manifest fixes *listing*; it cannot fix
 files: compact the small files (or parse once into a Delta table), which
 returns you to the large-file throughput regime.
 
+### Concurrent per-task reads: real but modest (a FUSE ceiling)
+
+Re-ran the same 65k-file manifest job with 32-way concurrent reads per task
+(`readConcurrency`, both file read and Rust parse release the GIL):
+
+| variant | parse time | files/s |
+|---|---|---|
+| manifest, sequential reads | 758.9 s | 86 |
+| manifest + 32-way concurrent reads | **545.2 s** | **120** |
+
+1.4x — real, but far below what 32-way concurrency should give if opens were
+independently parallelizable. The shortfall indicates the FUSE Volume mount
+serializes much of the per-open path beneath client threads. Conclusion:
+client-side concurrency through FUSE has a low ceiling; bigger wins require
+either bypassing the Python-side opens (Spark's JVM `binaryFile` source +
+mapInArrow into the Rust parser) or eliminating the small files (packing:
+tar archive / files-as-rows Delta landing table / Auto Loader at ingest).
+For scale: the same 10 GB as large files parses in ~13 s (813 MB/s) — the
+remaining ~9 min is nearly pure per-file overhead.
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core
