@@ -67,6 +67,31 @@ warm serverless cluster (`maxFiles` option), `count()` each:
 - At 813 MB/s the distributed run is ~7x the single-node native parser
   (~116 MB/s) — the distributed advantage you cannot get on one machine.
 
+## Small files: manifest index vs. the listing wall
+
+65,536 small XML files (156 KB each, ~10 GB total), `count()` all records.
+
+- **Without a manifest**: cancelled at ~34 min without completing. The reader's
+  default listing does `os.listdir` + a per-file `getsize`/`isfile`
+  (~130k serial cloud stat calls) before parsing starts.
+- **With a manifest** (`manifest` option → a UC managed table / parquet index
+  built once via bulk `dbutils.fs.ls`): **completed in ~13 min**, all 327,680
+  records (65,536 × 5) parsed.
+
+| phase | time |
+|---|---|
+| build index (bulk LIST, ~65 calls) | 29.8 s |
+| parse all 65k files via manifest | 758.9 s (~12.6 min) |
+
+**The manifest removed the listing bottleneck** (index build is 30 s, not
+minutes) and made the job *complete* instead of timing out. But the split is
+the real lesson: parsing still took 12.6 min = **13.5 MB/s**, versus 813 MB/s
+for large files — a ~60x penalty that is entirely the cost of **opening 65,536
+individual files** on cloud storage. A manifest fixes *listing*; it cannot fix
+*reads*. The only thing that removes the per-file-open cost is fewer, larger
+files: compact the small files (or parse once into a Delta table), which
+returns you to the large-file throughput regime.
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core

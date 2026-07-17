@@ -100,15 +100,43 @@ class _XmlSuccinctReader(DataSourceReader):
         # sorted path). Handy for sampling and scaling experiments.
         mf = options.get("maxfiles")
         self.max_files = int(mf) if mf is not None else None
+        # A precomputed file index, so we skip the (slow) directory listing +
+        # per-file stat at read time. Two forms, auto-detected:
+        #   - contains "/"  -> a single parquet index file (columns path,size),
+        #                      read via pyarrow (no Spark, no listing)
+        #   - otherwise     -> a Unity Catalog table name, read via the active
+        #                      SparkSession
+        # Both must expose columns `path` (a readable /Volumes/... path) and
+        # `size` (bytes). Build one once, reuse across runs.
+        self.manifest = options.get("manifest")
         self.schema_tuples = _parse_columns(options)
+
+    def _load_manifest(self):
+        m = self.manifest
+        if "/" in m:
+            import pyarrow.parquet as pq
+
+            t = pq.read_table(m, columns=["path", "size"])
+            return list(zip(t.column("path").to_pylist(), t.column("size").to_pylist()))
+        from pyspark.sql import SparkSession
+
+        spark = SparkSession.getActiveSession() or SparkSession.builder.getOrCreate()
+        rows = spark.read.table(m).select("path", "size").collect()
+        return [(r["path"], int(r["size"])) for r in rows]
 
     # --- driver-side planning: the size-aware router --------------------
     def partitions(self) -> Sequence[InputPartition]:
         from .fs import list_files_with_sizes
 
-        files = list_files_with_sizes(self.options["path"])
-        if self.max_files is not None:
-            files = files[: self.max_files]
+        # A manifest skips directory listing entirely: read the precomputed
+        # (path, size) index instead of stat-ing every file. This is the fix
+        # for the small-files listing bottleneck.
+        if self.manifest:
+            files = self._load_manifest()
+            if self.max_files is not None:
+                files = files[: self.max_files]
+        else:
+            files = list_files_with_sizes(self.options["path"], limit=self.max_files)
         has_tag = bool(self.row_tag)
         split_threshold = int(self.target * _SPLIT_FACTOR)
 

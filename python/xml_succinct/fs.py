@@ -8,14 +8,23 @@ import os
 from typing import List, Tuple
 
 
-def list_files_with_sizes(path: str) -> List[Tuple[str, int]]:
-    """(path, size_bytes) for every file matching `path` (a file, dir, or glob).
-    Driver-side; metadata only, never reads contents."""
+def list_files_with_sizes(path: str, limit: int = None) -> List[Tuple[str, int]]:
+    """(path, size_bytes) for files matching `path` (a file, dir, or glob).
+    Driver-side; metadata only, never reads contents.
+
+    When `limit` is given, we enumerate names, sort, take the first `limit`,
+    and only then stat *those* for size — so sampling N files costs N
+    stat calls, not one per file in the directory. Enumerating names is a
+    single cheap directory read; the expensive part on cloud storage is the
+    per-file `getsize`, which `limit` avoids paying for files you won't read.
+    """
     if os.path.isdir(path):
-        candidates = [os.path.join(path, f) for f in os.listdir(path)]
+        paths = sorted(os.path.join(path, f) for f in os.listdir(path))
     else:
-        candidates = glob.glob(path)
-    return [(p, os.path.getsize(p)) for p in sorted(candidates) if os.path.isfile(p)]
+        paths = sorted(glob.glob(path))
+    if limit is not None:
+        paths = paths[:limit]
+    return [(p, os.path.getsize(p)) for p in paths if os.path.isfile(p)]
 
 
 def read_bytes(path: str) -> bytes:

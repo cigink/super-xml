@@ -88,6 +88,28 @@ def test_multiple_files_union(spark, tmp_path):
     assert df.count() == 6
 
 
+def test_manifest_parquet_skips_listing(spark, tmp_path):
+    # Two files + a parquet index pointing at them; reading via the manifest
+    # must produce the same DataFrame as directory listing would.
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    p1 = _write(tmp_path, "a.xml", DOC)
+    p2 = _write(tmp_path, "b.xml", DOC)
+    idx = os.path.join(str(tmp_path), "index.parquet")
+    pq.write_table(
+        pa.table({"path": [p1, p2], "size": [len(DOC), len(DOC)]}), idx
+    )
+    df = (
+        spark.read.format("xmlsuccinct")
+        .option("rowTag", "article")
+        .option("columns", COLUMNS)
+        .option("manifest", idx)
+        .load(str(tmp_path))  # path is ignored when manifest is set
+    )
+    assert df.count() == 6  # 2 files x 3 records
+
+
 def test_byte_range_split_matches_single_partition(spark, tmp_path):
     # Force many small partitions by setting a tiny target size, so one file is
     # split into byte ranges — the DataFrame must still match the whole parse.
