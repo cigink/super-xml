@@ -9,6 +9,7 @@ description = "Distributed, splittable XML record parsing on the succinct DOM â€
 requires-python = ">=3.9"
 dependencies = [
     "pyarrow>=14.0",
+    "pandas>=2.2.0",  # required by pyspark's mapInArrow (used by read_many_small_files)
 ]
 
 [project.optional-dependencies]
