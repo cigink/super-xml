@@ -67,6 +67,36 @@ warm serverless cluster (`maxFiles` option), `count()` each:
 - At 813 MB/s the distributed run is ~7x the single-node native parser
   (~116 MB/s) — the distributed advantage you cannot get on one machine.
 
+## Auto partition sizing: a 2x default-behavior improvement, no code change needed
+
+`maxPartitionBytes="auto"` (now the default) computes partition size from the
+input itself instead of a fixed 128 MB, mirroring Spark's own
+`openCostInBytes` heuristic — see the datasource.py module docs for why this
+doesn't try to detect cluster size (Databricks Serverless has no
+`sparkContext` to query). Measured on the same 65,536-small-file dataset,
+same manifest (isolates the sizing effect from listing cost), on the
+**default reader** (`format("xmlsuccinct")`, not the special `binaryFile`
+hybrid):
+
+| config | seconds | files/s |
+|---|---|---|
+| old fixed 128 MB (real-bytes-only bin-packing, ~80 partitions) | 499.7 | 131 |
+| **new auto default** (open-cost-padded, ~533 partitions) | **248.9** | **263** |
+
+`counts_match: true` (327,680 records both ways) — **2.01x faster, purely
+from the new default, no manifest tuning or special reader needed.** In
+context with every other small-files lever measured this session:
+
+| approach | seconds | vs. old-fixed-sizing baseline |
+|---|---|---|
+| manifest, old fixed sizing | 758.9 | 1.0x |
+| manifest + 32-way concurrency | 545.2 | 1.4x |
+| manifest + **auto-sizing** | 248.9 | 3.0x |
+| `read_many_small_files` (binaryFile hybrid) | 208.8 (best) | 3.6x |
+
+Auto-sizing alone — a behavior change, not a new API to call — captures most
+of the specialized hybrid reader's benefit on the ordinary code path.
+
 ## Small files: manifest index vs. the listing wall
 
 65,536 small XML files (156 KB each, ~10 GB total), `count()` all records.
