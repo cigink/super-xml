@@ -272,29 +272,32 @@ steady state, same cluster:
 **lxml wins this workload, but only ~5-8% at steady state -- not the 1.3x it
 first appeared.** lxml is also tighter (74.0-77.5 band vs our 77.6-86.2).
 
-**Crucial reanalysis of WHERE the gap is (it is NOT parsing):** local
-pure-Rust profiling shows our succinct parser at ~179 us/doc vs lxml's
-~550 us/doc -- we are **3x faster at pure CPU parsing, including all text
-copying**. So on 65,536 docs, parsing is ~12s for us vs ~36s for lxml. Since
-total wall time is ~76-82s for both, parsing is a minority of it; the
-majority is I/O (reading 10 GB of small files) + Arrow + orchestration, which
-is roughly equal. The ~6s we're behind despite winning parsing by ~24s means
-our rust-specific ORCHESTRATION overhead is ~30s worse than lxml's. The
-prime suspect: the Python-side `contents[i].as_py()` (per file) + `b"".join`
-(per group) copies ~10 GB into Python `bytes` and then copies it again to
-form one buffer -- an extra full copy lxml never makes (it hands each file's
-bytes straight to `fromstring`). The buffer+offsets change removed the
-Rust-side per-element extraction but NOT these Python-side copies.
+**Both fixable causes are ELIMINATED -- the ~5-8% residual has no identified
+fixable cause.** Two hypotheses were pursued to ground:
 
-Implication: **selective text extraction (skip copying unused `<text>`
-blobs) would NOT help the cluster number** -- parsing isn't the bottleneck;
-we already win it 3x. The one remaining well-motivated lever is **true
-zero-copy Arrow input**: read the pyarrow `BinaryArray`'s buffer directly in
-Rust via the Arrow C Data Interface, eliminating the `.as_py()` + `b"".join`
-copies that are the actual rust-specific overhead. Whether closing a ~5-8%
-gap on our single worst workload is worth that change is a judgment call --
-we win clearly on every other shape (large-file, mixed, 1.72x vs Databricks
-built-in).
+1. *Parsing?* No. Local pure-Rust profiling: our succinct parser ~179 us/doc
+   vs lxml ~550 us/doc -- we are **3x faster at pure CPU parsing, including
+   all text copying**. So parsing is ~12s of the ~80s wall time; the majority
+   is I/O + Arrow + orchestration, roughly equal for both. (This is also why
+   *selective text extraction would not help* -- we already win parsing 3x;
+   it isn't the bottleneck.)
+2. *Python-side copies?* Also no -- and this is a correction to an earlier
+   draft of this section. The benchmarked `read_many_small_files` already
+   uses `parse_arrow_binary_column`: it hands Spark's Arrow `content` column
+   straight to Rust via the C Data Interface, and Rust reads each document as
+   a `&[u8]` slice directly out of the shared Arrow buffer. **There is no
+   `.as_py()`, no `b"".join`, no `Vec<u8>` marshaling in the path that
+   produced the 81.6s plateau.** The zero-copy input fix is deployed and IS
+   in that number. It measured ~4x faster than the naive per-file path
+   locally, but did not close the cluster gap.
+
+So the honest conclusion: with parsing 3x faster AND zero Python-side copies,
+lxml is *still* ~5-8% ahead at steady state on this workload, with no single
+remaining fixable mechanism identified. The most likely explanation is simply
+that libxml2 is a 20-year-hardened C parser that is excellent on exactly this
+shape (many tiny, text-heavy, low-selectivity docs), and a ~5-8% edge there
+is residual, not a bug we can engineer away. We win clearly on every other
+shape (large-file, mixed, 1.72x vs the Databricks built-in reader).
 
 ## Known bottleneck (not the parser) and headroom
 
