@@ -135,25 +135,35 @@ def read_many_small_files(
     def process_batch(iterator):
         # Import inside the function: this runs in the executor's Python
         # worker, not the driver — matches XmlSuccinctSource's own convention.
-        from ._native import parse_partition_arrow
+        from ._native import parse_arrow_binary_column
+        import pyarrow as pa
 
+        def empty_batch():
+            fields = [
+                (name, {"utf8": pa.string(), "int64": pa.int64(), "float64": pa.float64(),
+                         "bool": pa.bool_(), "list_utf8": pa.list_(pa.string())}[ty])
+                for name, _, _, _, ty in columns
+            ]
+            return pa.RecordBatch.from_pylist([], schema=pa.schema(fields))
+
+        # ZERO-COPY input path: hand the whole Arrow batch's `content` column
+        # (a Binary/LargeBinary array) straight to Rust via the Arrow C Data
+        # Interface. No `.as_py()` per file, no `b"".join`, no `Vec<u8>`
+        # marshaling — Rust reads each document's bytes as a &[u8] slice
+        # directly out of Spark's own Arrow buffer.
+        #
+        # This is why no size-grouping is needed anymore: the input bytes
+        # already live in Spark's batch (shared, not copied), and Spark sizes
+        # those batches. Per-document memory is one succinct DOM at a time.
+        # The large-file guard still lives above (`max_file_bytes` check).
+        any_row = False
         for batch in iterator:
-            contents = batch.column("content")
-            any_row = False
-            for i in range(len(contents)):
-                data = contents[i].as_py()
-                if not data:
-                    continue
-                any_row = True
-                yield parse_partition_arrow(data, row_tag, 0, len(data), columns)
-            if not any_row:
-                import pyarrow as pa
-
-                fields = [
-                    (name, {"utf8": pa.string(), "int64": pa.int64(), "float64": pa.float64(),
-                             "bool": pa.bool_(), "list_utf8": pa.list_(pa.string())}[ty])
-                    for name, _, _, _, ty in columns
-                ]
-                yield pa.RecordBatch.from_pylist([], schema=pa.schema(fields))
+            content = batch.column("content")
+            if len(content) == 0:
+                continue
+            any_row = True
+            yield parse_arrow_binary_column(content, row_tag, columns)
+        if not any_row:
+            yield empty_batch()
 
     return raw.select("content").mapInArrow(process_batch, out_schema)

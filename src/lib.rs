@@ -173,10 +173,12 @@ mod python {
     use std::sync::Arc;
 
     use arrow::array::{
-        ArrayRef, BooleanArray, Float64Array, Int64Array, ListBuilder, StringArray, StringBuilder,
+        Array, ArrayData, ArrayRef, BinaryArray, BooleanArray, Float64Array, GenericBinaryArray,
+        Int64Array, LargeBinaryArray, ListBuilder, OffsetSizeTrait, StringArray, StringBuilder,
+        make_array,
     };
     use arrow::datatypes::{DataType, Field, Schema};
-    use arrow::pyarrow::ToPyArrow;
+    use arrow::pyarrow::{FromPyArrow, ToPyArrow};
     use arrow::record_batch::RecordBatch;
     use pyo3::prelude::*;
 
@@ -259,6 +261,87 @@ mod python {
         rb.to_pyarrow(py)
     }
 
+    /// Zero-copy version of the many-files native call. Takes the pyarrow
+    /// `content` column (a Binary/LargeBinary array) DIRECTLY via the Arrow
+    /// C Data Interface -- no `.as_py()` per file, no `b"".join`, no
+    /// `Vec<u8>`/`Vec<Vec<u8>>` marshaling. Each document's bytes are read
+    /// straight from the shared Arrow buffer as a `&[u8]` slice.
+    ///
+    /// This is the fix that finally targets the ONE thing that differed
+    /// between this pipeline and the lxml comparison: our path did MORE
+    /// full-buffer copies than lxml (as_py per file, then join, then a Rust
+    /// extraction), while the parser itself is ~3x faster than lxml per doc.
+    /// Reading input zero-copy makes our path do strictly FEWER copies than
+    /// lxml's, not more.
+    ///
+    /// No caller-side size grouping is needed here (unlike the removed
+    /// `Vec<Vec<u8>>` version): the input bytes already live in Spark's
+    /// Arrow batch buffer, shared not copied, so passing the whole batch's
+    /// column adds no input-copy memory. Per-document memory is one succinct
+    /// DOM at a time (dropped in the loop); the large-file guard still lives
+    /// in the Python caller (`max_file_bytes`).
+    fn parse_binary_values<O: OffsetSizeTrait>(
+        array: &GenericBinaryArray<O>,
+        row_tag: &str,
+        specs: &[ColumnSpec],
+        names: &[String],
+        types: &[ColumnType],
+    ) -> Result<crate::Batch, String> {
+        let mut batches = Vec::with_capacity(array.len());
+        for i in 0..array.len() {
+            if array.is_null(i) {
+                continue;
+            }
+            let doc = array.value(i); // &[u8], zero-copy into the Arrow buffer
+            if doc.is_empty() {
+                continue;
+            }
+            let dom = crate::parse_partition(doc, row_tag, 0, doc.len()).map_err(|e| e.to_string())?;
+            batches.push(crate::extract(&dom, row_tag, specs));
+        }
+        Ok(crate::Batch::concat(&batches, names, types))
+    }
+
+    #[pyfunction]
+    fn parse_arrow_binary_column(
+        py: Python<'_>,
+        content: &Bound<'_, PyAny>,
+        row_tag: String,
+        schema: Vec<PyColumn>,
+    ) -> PyResult<PyObject> {
+        let specs: Vec<ColumnSpec> = schema.into_iter().map(to_spec).collect::<PyResult<_>>()?;
+        let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+        let types: Vec<ColumnType> = specs.iter().map(|s| s.ty).collect();
+
+        // Import the pyarrow array via the C Data Interface. The resulting
+        // ArrayData owns its buffers (self-contained after import), so the
+        // parse loop below can run with the GIL released. `array` must be
+        // dropped with the GIL held (its release callback re-enters Python),
+        // which happens at function end, after allow_threads returns.
+        let data = ArrayData::from_pyarrow_bound(content)?;
+        let array = make_array(data);
+
+        // Spark's BinaryType maps to Arrow Binary (i32 offsets) or
+        // LargeBinary (i64) depending on size/config -- handle both.
+        let combined = if let Some(a) = array.as_any().downcast_ref::<BinaryArray>() {
+            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs, &names, &types))
+        } else if let Some(a) = array.as_any().downcast_ref::<LargeBinaryArray>() {
+            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs, &names, &types))
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "content column must be Binary/LargeBinary, got {:?}",
+                array.data_type()
+            )));
+        }
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+
+        let fields: Vec<Field> = specs.iter().map(|s| field_of(&s.name, s.ty)).collect();
+        let arrays: Vec<ArrayRef> = combined.columns.iter().map(column_to_array).collect();
+        let rb = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        rb.to_pyarrow(py)
+    }
+
     /// Debug helper: record signatures (no Arrow), kept for troubleshooting.
     #[pyfunction]
     fn parse_partition_records(
@@ -278,6 +361,7 @@ mod python {
     #[pymodule]
     fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(parse_partition_arrow, m)?)?;
+        m.add_function(wrap_pyfunction!(parse_arrow_binary_column, m)?)?;
         m.add_function(wrap_pyfunction!(parse_partition_records, m)?)?;
         Ok(())
     }
