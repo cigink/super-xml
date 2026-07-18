@@ -35,18 +35,31 @@ def fn():
 
 
 # COMMAND ----------
-results = run_n_times(fn, n=6, discard_first=True)
+# 15 rounds (14 kept) instead of 6: the earlier run was still trending DOWN
+# and noisy at round 5 (123.7, 121.5, 91.3, 97.2, 88.3) -- i.e. not yet
+# plateaued -- while lxml had already stabilized by round 3-4. If our parser
+# needs a longer warm-up ramp and settles lower, the fair steady-state
+# number is the tail plateau, not the median-of-5 dominated by warm-up
+# rounds. This run reports the full curve plus a plateau estimate (median of
+# the LAST 5 rounds) so we can see where it actually settles.
+results = run_n_times(fn, n=15, discard_first=True)
 
 # COMMAND ----------
 secs = [r.seconds for r in results]
 counts = {r.record_count for r in results}
 checksums = {r.checksum for r in results}
 
+def med(xs):
+    xs = sorted(xs)
+    return round(xs[len(xs) // 2], 1)
+
 summary = {
     "label": "rust_optimized",
     "n_runs": len(results),
     "all_seconds": [round(s, 1) for s in secs],
-    "median_seconds": round(sorted(secs)[len(secs) // 2], 1),
+    "median_seconds": med(secs),
+    "plateau_median_last5": med(secs[-5:]),
+    "min_seconds": round(min(secs), 1),
     "record_count": counts.pop() if len(counts) == 1 else f"INCONSISTENT: {counts}",
     "checksum": checksums.pop() if len(checksums) == 1 else f"INCONSISTENT: {checksums}",
 }

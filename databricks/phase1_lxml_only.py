@@ -61,7 +61,10 @@ def fn():
 
 
 # COMMAND ----------
-results = run_n_times(fn, n=6, discard_first=True)
+# 15 rounds to match the rust run, for a true plateau-to-plateau
+# comparison (rust has a longer warm-up ramp; a 5-round median penalized
+# it for warm-up rounds -- see phase1_rust_optimized_only.py).
+results = run_n_times(fn, n=15, discard_first=True)
 
 # COMMAND ----------
 secs = [r.seconds for r in results]
@@ -73,6 +76,8 @@ summary = {
     "n_runs": len(results),
     "all_seconds": [round(s, 1) for s in secs],
     "median_seconds": round(sorted(secs)[len(secs) // 2], 1),
+    "plateau_median_last5": round(sorted(secs[-5:])[len(secs[-5:]) // 2], 1),
+    "min_seconds": round(min(secs), 1),
     "record_count": counts.pop() if len(counts) == 1 else f"INCONSISTENT: {counts}",
     "checksum": checksums.pop() if len(checksums) == 1 else f"INCONSISTENT: {checksums}",
 }

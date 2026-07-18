@@ -249,6 +249,53 @@ path removes that ceiling. Net improvement start-to-finish on this workload:
 roughly 9x, with no manifest table, packing, or upstream changes required —
 the best drop-in fix for small files found so far.
 
+## vs. plain lxml on many-tiny-files (the honest, unflattering workload)
+
+The hardest workload for us: 65,536 x 156 KB text-heavy files (`<page>`s that
+are mostly huge `<text>` wiki-markup blobs), extracting only 2 small fields
+(`title`, `id`) -- low selectivity, worst case for a full-fidelity parser.
+Both pipelines use the identical `binaryFile` + `mapInArrow` scaffold; only
+the parser differs. Correctness gated (identical checksum every run).
+
+**Methodology mattered enormously here.** A 5-round median showed us losing
+1.23x. But our parser has a much longer warm-up ramp than lxml (lxml
+stabilizes by round 3-4; ours takes ~6-7), so a short-round median penalized
+us for warm-up rounds. Running 15 rounds (14 kept) and comparing true
+steady state, same cluster:
+
+| metric | rust (zero-copy input) | lxml | gap |
+|---|---|---|---|
+| plateau (last-5 median) | 81.6s | **75.6s** | 1.08x |
+| min (best round) | 77.6s | **74.0s** | 1.05x |
+| overall median (14 rounds) | 86.2s | 76.6s | 1.13x |
+
+**lxml wins this workload, but only ~5-8% at steady state -- not the 1.3x it
+first appeared.** lxml is also tighter (74.0-77.5 band vs our 77.6-86.2).
+
+**Crucial reanalysis of WHERE the gap is (it is NOT parsing):** local
+pure-Rust profiling shows our succinct parser at ~179 us/doc vs lxml's
+~550 us/doc -- we are **3x faster at pure CPU parsing, including all text
+copying**. So on 65,536 docs, parsing is ~12s for us vs ~36s for lxml. Since
+total wall time is ~76-82s for both, parsing is a minority of it; the
+majority is I/O (reading 10 GB of small files) + Arrow + orchestration, which
+is roughly equal. The ~6s we're behind despite winning parsing by ~24s means
+our rust-specific ORCHESTRATION overhead is ~30s worse than lxml's. The
+prime suspect: the Python-side `contents[i].as_py()` (per file) + `b"".join`
+(per group) copies ~10 GB into Python `bytes` and then copies it again to
+form one buffer -- an extra full copy lxml never makes (it hands each file's
+bytes straight to `fromstring`). The buffer+offsets change removed the
+Rust-side per-element extraction but NOT these Python-side copies.
+
+Implication: **selective text extraction (skip copying unused `<text>`
+blobs) would NOT help the cluster number** -- parsing isn't the bottleneck;
+we already win it 3x. The one remaining well-motivated lever is **true
+zero-copy Arrow input**: read the pyarrow `BinaryArray`'s buffer directly in
+Rust via the Arrow C Data Interface, eliminating the `.as_py()` + `b"".join`
+copies that are the actual rust-specific overhead. Whether closing a ~5-8%
+gap on our single worst workload is worth that change is a judgment call --
+we win clearly on every other shape (large-file, mixed, 1.72x vs Databricks
+built-in).
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core
