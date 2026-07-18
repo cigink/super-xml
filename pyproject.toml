@@ -9,8 +9,17 @@ description = "Distributed, splittable XML record parsing on the succinct DOM â€
 requires-python = ">=3.9"
 dependencies = [
     "pyarrow>=14.0",
-    "pandas>=2.2.0",  # required by pyspark's mapInArrow (used by read_many_small_files)
 ]
+# NOTE: read_many_small_files() uses pyspark's mapInArrow, which needs
+# pandas>=2.2.0 at runtime -- but we deliberately do NOT declare it as a pip
+# dependency here. Databricks (and any real Spark environment) already ships
+# a pyspark-compatible pandas/numpy; forcing our own version via `pip install`
+# caused pip to pull in a numpy build that conflicted with the runtime's own,
+# breaking numpy (and, downstream, Spark session init) for every notebook
+# that installs this wheel -- a real regression found via a failing
+# Databricks Serverless run, not a hypothetical. If you use
+# read_many_small_files outside a Spark environment that already has
+# pandas>=2.2.0, install it yourself.
 
 [project.optional-dependencies]
 spark = ["pyspark>=4.0"]

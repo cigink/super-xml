@@ -5,6 +5,25 @@
 dbutils.library.restartPython()
 
 # COMMAND ----------
+# Warm-up, with retry: force the Spark Connect session to finish (re)attaching
+# before we use it for real work. A job-submitted (non-interactive) notebook
+# can reach the next cell before the post-restart session handshake
+# completes, which otherwise surfaces as "spark should be initialized with
+# the first notebook command" on the first real spark.* call. Retrying with a
+# short backoff covers this being a one-shot race rather than a hard failure.
+import time as _time
+
+for _attempt in range(5):
+    try:
+        spark.range(1).count()
+        break
+    except Exception as _e:
+        if _attempt == 4:
+            raise
+        print(f"warm-up attempt {_attempt} failed: {_e}; retrying...")
+        _time.sleep(10)
+
+# COMMAND ----------
 # Verifies the PACKAGED read_many_small_files (now part of the wheel, not a
 # one-off notebook) against the real serverless environment:
 #   1. correctness + performance on the existing 65,536-file directory
