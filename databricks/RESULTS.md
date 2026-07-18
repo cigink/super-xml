@@ -67,6 +67,50 @@ warm serverless cluster (`maxFiles` option), `count()` each:
 - At 813 MB/s the distributed run is ~7x the single-node native parser
   (~116 MB/s) — the distributed advantage you cannot get on one machine.
 
+## Auto-sizing regression found and fixed: large-file OOM
+
+Testing auto-sizing against the OPPOSITE extreme from small files — many
+LARGE files (same 100 x 1.8 GB / 171 GB dataset as the scaling curve above)
+— surfaced a real crash: the auto-sizing bin-packing target (clamps to a
+512 MB ceiling for this dataset) was being used directly as the byte-range
+CHUNK SIZE for splitting large files. That's unsafe: unlike bin-packing
+(compared against open-cost-*padded* effective size, so real bytes per task
+stay tiny even at a 512 MB target), a byte-range chunk size maps 1:1 to real
+bytes a task must buffer + build a succinct DOM over + serialize — a 512 MB
+chunk **OOM-crashed a Databricks Serverless Python worker**
+(`UDF_PYSPARK_ERROR.OOM`), on a dataset the OLD fixed-128MB default had
+processed cleanly (see the scaling curve above).
+
+**Fix**: a separate, empirically-validated ceiling for byte-range chunk
+sizing (`_SPLIT_CHUNK_CEILING_BYTES = 128 MB`, matching the value every
+large-file test in this project had already proven safe), decoupled from
+the bin-packing target. `compute_split_chunk_target(bin_pack_target) =
+min(bin_pack_target, 128 MB)`. A regression test (100 x 1.8 GB, same shape
+as the crash) now asserts chunk sizes never exceed the safe ceiling.
+
+**Verified fixed, twice**: both post-fix runs completed with **exact**
+correctness (13,997,200 records, zero loss) — no crash, 2/2:
+
+| run | seconds | throughput |
+|---|---|---|
+| fix verification #1 | 287.7 s | 609 MB/s |
+| fix verification #2 (repeat) | 293.0 s | 598 MB/s |
+
+Both landed consistently ~25% below the recorded 813 MB/s scaling-curve
+baseline — but the two runs agreeing within ~2% of each other rules out
+random noise as the explanation. The likely cause, not independently
+confirmed: the original 813 MB/s baseline was measured as the *last step*
+of an ascending 10→25→50→100-file sequence on an already-autoscaled, warm
+cluster, while these are cold-start job submissions with no warm-up runs —
+a different, uncontrolled variable from the code change itself. This is
+plausible (the byte-range chunking math is identical to the old default
+after the fix — same 128 MB chunk size either way) but **not verified** by
+running the old config fresh/cold for a true apples-to-apples comparison;
+that would cost a fourth 171 GB run and was deliberately not spent.
+**Bottom line: the crash is fixed and confirmed (highest-priority outcome);
+the exact throughput-vs-baseline comparison is inconclusive, most likely
+explained by cluster warm-up state rather than the sizing change itself.**
+
 ## Combining binaryFile hybrid + auto-sizing: the levers stack (best result)
 
 `read_many_small_files` now also applies the auto-sizing formula to

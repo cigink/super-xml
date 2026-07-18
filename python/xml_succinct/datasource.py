@@ -210,7 +210,14 @@ class _XmlSuccinctReader(DataSourceReader):
                 parts.append(WholeFilePartition([path]))
             elif size > split_threshold:
                 flush_bin()
-                n = -(-size // self.target)  # ceil
+                # NOT self.target: real bytes-per-task scale 1:1 with a
+                # byte-range chunk size, unlike bin-packing's open-cost-
+                # padded comparison — using the (possibly 512 MB, auto-
+                # sized) bin-packing target directly here OOM-crashed a
+                # Databricks Serverless Python worker on a 100 x 1.8 GB
+                # dataset. See _sizing.py's _SPLIT_CHUNK_CEILING_BYTES.
+                chunk_target = _sizing.compute_split_chunk_target(self.target)
+                n = -(-size // chunk_target)  # ceil
                 chunk = -(-size // n)
                 off = 0
                 while off < size:
