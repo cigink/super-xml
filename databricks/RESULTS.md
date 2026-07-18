@@ -299,6 +299,41 @@ shape (many tiny, text-heavy, low-selectivity docs), and a ~5-8% edge there
 is residual, not a bug we can engineer away. We win clearly on every other
 shape (large-file, mixed, 1.72x vs the Databricks built-in reader).
 
+## Nested/structural workload: the gap is NOT shape-specific (hypothesis disproven)
+
+To test whether lxml's ~5-8% many-small-files edge was specific to the
+text-heavy wiki shape, built the opposite: **100,000 nested, structural,
+low-text files** (~6.3 KB each, 630 MB total) -- deep element nesting
+(order -> customer -> address -> city), all short field values, zero text
+blobs. Extraction touches deep paths (`customer/address/city` 3 levels,
+`payment/method` 2 levels). Hypothesis: with no big `<text>` blobs and our
+3x pure-parse advantage, our parser should win this shape. Same cluster,
+correctness-gated (identical checksum), rust 15-round plateau vs lxml
+(stabilizes by round 2, so its 5-round median ~= plateau):
+
+| workload | rust plateau | lxml | gap |
+|---|---|---|---|
+| nested/structural | 95.7s (min 94.0) | 88.6s (min 88.0) | 1.08x |
+| text-heavy wiki | 81.6s (min 77.6) | 75.6s (min 74.0) | 1.08x |
+
+**Hypothesis disproven: lxml wins the nested workload by the SAME ~8%.** The
+gap is not shape-specific -- it's a general property of the many-small-files
+regime, holding across both text-heavy and purely structural shapes. This
+confirms the reanalysis: the 3x pure-parse advantage doesn't translate
+because parsing is a minority of wall time here; per-file I/O + mapInArrow
+orchestration + Arrow serialization dominate, and our per-file/per-record
+overhead is slightly higher than lxml's.
+
+**Bonus finding -- our cost is driven by file/record COUNT, not bytes:** the
+nested set is ~16x LESS data than wiki (630 MB vs 10 GB) but runs SLOWER
+(95.7s vs 81.6s), because it has more files (100k vs 65k) and more records
+(500k vs 328k). For this pipeline, file count and record count matter more
+than total data volume.
+
+Net, general characterization (not workload-cherry-picked):
+- **many small files, any shape**: lxml ~5-8% faster, consistent/reproducible
+- **large files / mixed**: we win clearly (813 MB/s, 1.72x vs Databricks built-in)
+
 ## Known bottleneck (not the parser) and headroom
 
 From the `count()` query profile: ~7.5x effective parallelism (serverless core
