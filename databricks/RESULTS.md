@@ -67,6 +67,45 @@ warm serverless cluster (`maxFiles` option), `count()` each:
 - At 813 MB/s the distributed run is ~7x the single-node native parser
   (~116 MB/s) — the distributed advantage you cannot get on one machine.
 
+## Combining binaryFile hybrid + auto-sizing: the levers stack (best result)
+
+`read_many_small_files` now also applies the auto-sizing formula to
+`binaryFile`'s own Spark file-source config
+(`spark.sql.files.maxPartitionBytes`), so its native partitioning benefits
+from the same input-based sizing as `XmlSuccinctSource`. One real platform
+constraint found along the way: `spark.sql.files.openCostInBytes` is on
+Databricks Serverless's (Spark Connect) config disallow-list — setting it
+raises `CONFIG_NOT_AVAILABLE` — so only `maxPartitionBytes` is set, wrapped
+defensively (best-effort optimization, not a correctness requirement). No
+loss: Spark's own default `openCostInBytes` (4 MB) already equals this
+project's own constant.
+
+Measured on the same 65,536-file dataset, `target_partitions=200` (default)
+vs. `target_partitions=None` (old behavior, Spark's static 128 MB untouched):
+
+| config | seconds | files/s |
+|---|---|---|
+| binaryFile hybrid, static 128 MB | 155.8 | 421 |
+| **binaryFile hybrid + auto-sizing** | **96.1** | **682** |
+
+`counts_match: true` — **1.62x**, stacked on top of the binaryFile hybrid's
+own already-large improvement. The two levers solve genuinely different
+parts of the bottleneck (I/O path vs. partition granularity), so they
+compound rather than overlap. Full progression across every approach tried
+this session, same dataset:
+
+| approach | seconds | files/s |
+|---|---|---|
+| no manifest | didn't finish (>34 min) | — |
+| manifest, fixed sizing | 758.9 | 86 |
+| manifest + 32-way concurrency | 545.2 | 120 |
+| manifest + auto-sizing (default reader) | 248.9 | 263 |
+| binaryFile hybrid (static sizing) | 155.8-208.8 | 313-421 |
+| **binaryFile hybrid + auto-sizing** | **96.1** | **682** |
+
+~7.9x faster than the first working approach, entirely from combining two
+independent, individually-measured, individually-justified optimizations.
+
 ## Auto partition sizing: a 2x default-behavior improvement, no code change needed
 
 `maxPartitionBytes="auto"` (now the default) computes partition size from the

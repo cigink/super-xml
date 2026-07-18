@@ -20,9 +20,25 @@ approach — Spark's own JVM-side `binaryFile` source does the file listing and
 opens (its natively-parallel I/O path), avoiding the Python-side open()-per-
 file cost and the FUSE-mount concurrency ceiling that capped client-side
 threading at ~1.4x. See ../databricks/RESULTS.md for the full comparison.
+
+This reader also applies the same input-based auto-sizing that gave
+XmlSuccinctSource a 2.01x speedup (see _sizing.py) — but to `binaryFile`'s
+OWN partitioning, via the real `spark.sql.files.maxPartitionBytes` config,
+since `binaryFile` is Spark's built-in source and has no `.option()` hook of
+ours to receive a target through. This is a DELIBERATE, DOCUMENTED SIDE
+EFFECT, not a scoped setting: Spark configs are read lazily at query-PLAN
+time (i.e. when the caller later triggers an action like `.count()`), which
+happens after this function has already returned — so there is no way to
+"set the config, build the DataFrame, then restore it" from inside this
+function; restoring here would revert the config before the caller's action
+ever sees it. The config is therefore left set for the rest of the Spark
+session. Pass `target_partitions=None` to skip this and leave whatever
+config value was already in place untouched.
 """
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
+
+from . import _sizing
 
 # (name, kind, path, attr, type) — the tuple shape parse_partition_arrow expects.
 ColumnSpec = Tuple[str, str, List[str], str, str]
@@ -54,6 +70,7 @@ def read_many_small_files(
     row_tag: str,
     columns: List[ColumnSpec],
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    target_partitions: Optional[int] = 200,
 ):
     """Read many small XML files under `path` into a DataFrame.
 
@@ -65,10 +82,25 @@ def read_many_small_files(
     Raises `ValueError` (before any parsing happens — this is a metadata-only
     check) if any file exceeds `max_file_bytes`, since binaryFile cannot
     split a large file the way `format("xmlsuccinct")` does.
+
+    `target_partitions` (default 200): drives the same input-based auto-sizing
+    formula as `XmlSuccinctSource`'s `maxPartitionBytes="auto"`, applied here
+    via Spark's own `spark.sql.files.maxPartitionBytes`/`openCostInBytes`
+    configs (see this module's docstring for why that's a session-level side
+    effect, not a scoped setting). Pass `None` to leave Spark's file-source
+    config untouched.
     """
+    from pyspark.sql import functions as F
+
     raw = spark.read.format("binaryFile").load(path).select("path", "length", "content")
 
-    max_len = raw.agg({"length": "max"}).collect()[0][0]
+    stats = raw.agg(
+        F.max("length").alias("max_len"),
+        F.sum("length").alias("total_len"),
+        F.count("length").alias("n"),
+    ).collect()[0]
+    max_len, total_len, num_files = stats["max_len"], stats["total_len"], stats["n"]
+
     if max_len is not None and max_len > max_file_bytes:
         raise ValueError(
             f"read_many_small_files: found a file of {max_len} bytes under "
@@ -79,6 +111,24 @@ def read_many_small_files(
             f"are certain a whole-file-per-task load fits comfortably in one "
             f"executor's memory."
         )
+
+    if target_partitions is not None and num_files:
+        auto_target = _sizing.compute_auto_target(total_len or 0, num_files, target_partitions)
+        # spark.sql.files.openCostInBytes is on Databricks Serverless's
+        # (Spark Connect) config disallow-list -- setting it raises
+        # CONFIG_NOT_AVAILABLE, found via a real serverless run, not assumed.
+        # No loss: Spark's own default (4 MB) already equals
+        # _sizing.OPEN_COST_BYTES, so there's nothing to change there anyway.
+        # maxPartitionBytes is the one config that actually needs to move;
+        # still wrapped defensively in case a future/different serverless
+        # environment also disallows it -- this is a best-effort throughput
+        # optimization, not a correctness requirement, so a blocked config
+        # should degrade to "read still works, just without the tuning"
+        # rather than crash the whole call.
+        try:
+            spark.conf.set("spark.sql.files.maxPartitionBytes", str(auto_target))
+        except Exception:
+            pass
 
     out_schema = _output_schema_ddl(columns)
 
