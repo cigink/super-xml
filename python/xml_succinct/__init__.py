@@ -18,6 +18,12 @@ Three entry points:
   JVM-side `binaryFile` source instead of Python-side per-file opens.
   Measured ~3.2x faster than XmlSuccinctSource on 65k small files, but
   refuses (via a size guard) to run on large files, which it cannot split.
+
+`xml_succinct.benchmarking` (import directly: `from xml_succinct.benchmarking
+import ...`) is the shared harness for comparing this reader against other
+Spark XML implementations -- N-run median/spread reporting, interleaved A/B
+execution, and a hard correctness gate (content checksum, not just row
+count) that disqualifies fast-but-wrong results rather than footnoting them.
 """
 
 from ._native import parse_partition_arrow, parse_partition_records
