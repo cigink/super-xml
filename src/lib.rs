@@ -173,16 +173,108 @@ mod python {
     use std::sync::Arc;
 
     use arrow::array::{
-        Array, ArrayData, ArrayRef, BinaryArray, BooleanArray, Float64Array, GenericBinaryArray,
-        Int64Array, LargeBinaryArray, ListBuilder, OffsetSizeTrait, StringArray, StringBuilder,
-        make_array,
+        Array, ArrayData, ArrayRef, BinaryArray, BooleanBuilder, Float64Builder, GenericBinaryArray,
+        Int64Builder, LargeBinaryArray, ListBuilder, OffsetSizeTrait, StringBuilder, make_array,
     };
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::pyarrow::{FromPyArrow, ToPyArrow};
     use arrow::record_batch::RecordBatch;
     use pyo3::prelude::*;
+    use xml_dom_compress::succinct::SuccinctDom;
 
-    use crate::extract::{ColumnData, ColumnSpec, ColumnType, Selector};
+    use crate::extract::{
+        attr_str, descend_multi, descend_single, parse_bool, parse_f64, parse_i64, ColumnSpec,
+        ColumnType, Selector,
+    };
+
+    /// One Arrow builder per projected column. Records are appended straight
+    /// from the DOM arena (`dom.text(n)` / `attr_str` return `&str` borrowed
+    /// from the arena) into the builder, with NO intermediate `String`, no
+    /// per-doc `ColumnData` vectors, and no `Batch::concat` between docs --
+    /// the builders are shared across every doc in the Arrow batch and grow
+    /// in place. This is the output-side mirror of the zero-copy input work:
+    /// it removes the ~3 copies per value the old `extract -> Batch -> concat
+    /// -> column_to_array` path made (measured motivation: RESULTS.md).
+    enum ColBuilder {
+        Utf8(StringBuilder),
+        Int64(Int64Builder),
+        Float64(Float64Builder),
+        Bool(BooleanBuilder),
+        ListUtf8(ListBuilder<StringBuilder>),
+    }
+
+    impl ColBuilder {
+        fn new(ty: ColumnType) -> Self {
+            match ty {
+                ColumnType::Utf8 => ColBuilder::Utf8(StringBuilder::new()),
+                ColumnType::Int64 => ColBuilder::Int64(Int64Builder::new()),
+                ColumnType::Float64 => ColBuilder::Float64(Float64Builder::new()),
+                ColumnType::Bool => ColBuilder::Bool(BooleanBuilder::new()),
+                ColumnType::ListUtf8 => ColBuilder::ListUtf8(ListBuilder::new(StringBuilder::new())),
+            }
+        }
+
+        /// The single-value `&str` this record yields for `spec` (text of the
+        /// navigated element, or an attribute value) -- borrowed from the
+        /// arena, no allocation. `None` = missing element/attribute.
+        fn scalar<'a>(dom: &'a SuccinctDom, record: u32, spec: &ColumnSpec) -> Option<&'a str> {
+            match &spec.selector {
+                Selector::Text(path) => descend_single(dom, record, path).map(|n| dom.text(n)),
+                Selector::Attr(path, name) => {
+                    descend_single(dom, record, path).and_then(|n| attr_str(dom, n, name))
+                }
+            }
+        }
+
+        fn append(&mut self, dom: &SuccinctDom, record: u32, spec: &ColumnSpec) {
+            match self {
+                ColBuilder::Utf8(b) => match Self::scalar(dom, record, spec) {
+                    Some(s) => b.append_value(s),
+                    None => b.append_null(),
+                },
+                ColBuilder::Int64(b) => b.append_option(Self::scalar(dom, record, spec).and_then(parse_i64)),
+                ColBuilder::Float64(b) => b.append_option(Self::scalar(dom, record, spec).and_then(parse_f64)),
+                ColBuilder::Bool(b) => b.append_option(Self::scalar(dom, record, spec).and_then(parse_bool)),
+                ColBuilder::ListUtf8(b) => {
+                    if let Selector::Text(path) = &spec.selector {
+                        for n in descend_multi(dom, record, path) {
+                            b.values().append_value(dom.text(n));
+                        }
+                    }
+                    b.append(true); // one (valid, possibly empty) list per record
+                }
+            }
+        }
+
+        fn finish(self) -> ArrayRef {
+            match self {
+                ColBuilder::Utf8(mut b) => Arc::new(b.finish()),
+                ColBuilder::Int64(mut b) => Arc::new(b.finish()),
+                ColBuilder::Float64(mut b) => Arc::new(b.finish()),
+                ColBuilder::Bool(mut b) => Arc::new(b.finish()),
+                ColBuilder::ListUtf8(mut b) => Arc::new(b.finish()),
+            }
+        }
+    }
+
+    /// Append every `row_tag` record in `dom` (children of the synthetic root)
+    /// into the shared column builders.
+    fn append_dom_records(
+        builders: &mut [ColBuilder],
+        dom: &SuccinctDom,
+        row_tag: &str,
+        specs: &[ColumnSpec],
+    ) {
+        let mut child = dom.first_child(0);
+        while let Some(c) = child {
+            if dom.tag_name(c) == row_tag {
+                for (b, spec) in builders.iter_mut().zip(specs) {
+                    b.append(dom, c, spec);
+                }
+            }
+            child = dom.next_sibling(c);
+        }
+    }
 
     /// A column spec as passed from Python: (name, kind, path, attr, ty) where
     /// kind ∈ {"text","attr"}, ty ∈ {"utf8","int64","float64","bool","list_utf8"}.
@@ -203,25 +295,6 @@ mod python {
             other => return Err(pyo3::exceptions::PyValueError::new_err(format!("bad column type: {other}"))),
         };
         Ok(ColumnSpec { name, selector, ty })
-    }
-
-    fn column_to_array(col: &ColumnData) -> ArrayRef {
-        match col {
-            ColumnData::Utf8(v) => Arc::new(StringArray::from_iter(v.iter().map(|o| o.as_deref()))),
-            ColumnData::Int64(v) => Arc::new(Int64Array::from(v.clone())),
-            ColumnData::Float64(v) => Arc::new(Float64Array::from(v.clone())),
-            ColumnData::Bool(v) => Arc::new(BooleanArray::from(v.clone())),
-            ColumnData::ListUtf8(lists) => {
-                let mut b = ListBuilder::new(StringBuilder::new());
-                for list in lists {
-                    for s in list {
-                        b.values().append_value(s);
-                    }
-                    b.append(true); // one (valid, possibly empty) list per record
-                }
-                Arc::new(b.finish())
-            }
-        }
     }
 
     fn field_of(name: &str, ty: ColumnType) -> Field {
@@ -249,13 +322,15 @@ mod python {
         let specs: Vec<ColumnSpec> = schema.into_iter().map(to_spec).collect::<PyResult<_>>()?;
 
         // Heavy native work with the GIL released (doc is owned, no py borrow).
-        let batch = py.allow_threads(|| -> Result<_, String> {
+        // Extract straight into Arrow builders -- no intermediate Batch.
+        let arrays = py.allow_threads(|| -> Result<Vec<ArrayRef>, String> {
             let dom = crate::parse_partition(&doc, &row_tag, start, end).map_err(|e| e.to_string())?;
-            Ok(crate::extract(&dom, &row_tag, &specs))
+            let mut builders: Vec<ColBuilder> = specs.iter().map(|s| ColBuilder::new(s.ty)).collect();
+            append_dom_records(&mut builders, &dom, &row_tag, &specs);
+            Ok(builders.into_iter().map(ColBuilder::finish).collect())
         }).map_err(pyo3::exceptions::PyValueError::new_err)?;
 
         let fields: Vec<Field> = specs.iter().map(|s| field_of(&s.name, s.ty)).collect();
-        let arrays: Vec<ArrayRef> = batch.columns.iter().map(column_to_array).collect();
         let rb = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         rb.to_pyarrow(py)
@@ -284,10 +359,10 @@ mod python {
         array: &GenericBinaryArray<O>,
         row_tag: &str,
         specs: &[ColumnSpec],
-        names: &[String],
-        types: &[ColumnType],
-    ) -> Result<crate::Batch, String> {
-        let mut batches = Vec::with_capacity(array.len());
+    ) -> Result<Vec<ArrayRef>, String> {
+        // One set of builders for the whole Arrow batch; each doc's records
+        // append straight in (no per-doc Batch, no concat).
+        let mut builders: Vec<ColBuilder> = specs.iter().map(|s| ColBuilder::new(s.ty)).collect();
         for i in 0..array.len() {
             if array.is_null(i) {
                 continue;
@@ -297,9 +372,9 @@ mod python {
                 continue;
             }
             let dom = crate::parse_partition(doc, row_tag, 0, doc.len()).map_err(|e| e.to_string())?;
-            batches.push(crate::extract(&dom, row_tag, specs));
+            append_dom_records(&mut builders, &dom, row_tag, specs);
         }
-        Ok(crate::Batch::concat(&batches, names, types))
+        Ok(builders.into_iter().map(ColBuilder::finish).collect())
     }
 
     #[pyfunction]
@@ -310,8 +385,6 @@ mod python {
         schema: Vec<PyColumn>,
     ) -> PyResult<PyObject> {
         let specs: Vec<ColumnSpec> = schema.into_iter().map(to_spec).collect::<PyResult<_>>()?;
-        let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
-        let types: Vec<ColumnType> = specs.iter().map(|s| s.ty).collect();
 
         // Import the pyarrow array via the C Data Interface. The resulting
         // ArrayData owns its buffers (self-contained after import), so the
@@ -323,10 +396,10 @@ mod python {
 
         // Spark's BinaryType maps to Arrow Binary (i32 offsets) or
         // LargeBinary (i64) depending on size/config -- handle both.
-        let combined = if let Some(a) = array.as_any().downcast_ref::<BinaryArray>() {
-            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs, &names, &types))
+        let arrays = if let Some(a) = array.as_any().downcast_ref::<BinaryArray>() {
+            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs))
         } else if let Some(a) = array.as_any().downcast_ref::<LargeBinaryArray>() {
-            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs, &names, &types))
+            py.allow_threads(|| parse_binary_values(a, &row_tag, &specs))
         } else {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "content column must be Binary/LargeBinary, got {:?}",
@@ -336,7 +409,6 @@ mod python {
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
 
         let fields: Vec<Field> = specs.iter().map(|s| field_of(&s.name, s.ty)).collect();
-        let arrays: Vec<ArrayRef> = combined.columns.iter().map(column_to_array).collect();
         let rb = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         rb.to_pyarrow(py)

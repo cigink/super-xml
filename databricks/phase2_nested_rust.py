@@ -34,7 +34,7 @@ def fn():
 
 
 # COMMAND ----------
-results = run_n_times(fn, n=15, discard_first=True)  # 14 kept: full warm-up curve
+results = run_n_times(fn, n=6, discard_first=True)  # 5 kept: fast first look
 
 # COMMAND ----------
 secs = [r.seconds for r in results]

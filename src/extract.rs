@@ -70,7 +70,7 @@ impl ColumnData {
         match self {
             ColumnData::Utf8(v) => v.push(values.scalar.clone()),
             ColumnData::Int64(v) => v.push(values.scalar.as_deref().and_then(parse_i64)),
-            ColumnData::Float64(v) => v.push(values.scalar.as_deref().and_then(|s| s.trim().parse().ok())),
+            ColumnData::Float64(v) => v.push(values.scalar.as_deref().and_then(parse_f64)),
             ColumnData::Bool(v) => v.push(values.scalar.as_deref().and_then(parse_bool)),
             ColumnData::ListUtf8(v) => v.push(values.list.clone()),
         }
@@ -117,11 +117,15 @@ struct Values {
     list: Vec<String>,
 }
 
-fn parse_i64(s: &str) -> Option<i64> {
+pub(crate) fn parse_i64(s: &str) -> Option<i64> {
     s.trim().parse().ok()
 }
 
-fn parse_bool(s: &str) -> Option<bool> {
+pub(crate) fn parse_f64(s: &str) -> Option<f64> {
+    s.trim().parse().ok()
+}
+
+pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     match s.trim() {
         "true" | "True" | "1" => Some(true),
         "false" | "False" | "0" => Some(false),
@@ -131,7 +135,7 @@ fn parse_bool(s: &str) -> Option<bool> {
 
 /// Descend `path` (child tags) from `node`, returning the first element
 /// reached, or `None` if any step is missing.
-fn descend_single(dom: &SuccinctDom, mut node: u32, path: &[String]) -> Option<u32> {
+pub(crate) fn descend_single(dom: &SuccinctDom, mut node: u32, path: &[String]) -> Option<u32> {
     for step in path {
         node = dom.child_with_tag(node, step)?;
     }
@@ -140,7 +144,7 @@ fn descend_single(dom: &SuccinctDom, mut node: u32, path: &[String]) -> Option<u
 
 /// Descend all but the last path step singly, then collect *every* child
 /// matching the last step (empty path = the record itself).
-fn descend_multi(dom: &SuccinctDom, record: u32, path: &[String]) -> Vec<u32> {
+pub(crate) fn descend_multi(dom: &SuccinctDom, record: u32, path: &[String]) -> Vec<u32> {
     let Some((last, prefix)) = path.split_last() else {
         return vec![record];
     };
@@ -163,7 +167,14 @@ fn descend_multi(dom: &SuccinctDom, record: u32, path: &[String]) -> Vec<u32> {
 }
 
 fn attr_of(dom: &SuccinctDom, node: u32, name: &str) -> Option<String> {
-    dom.attrs(node).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+    attr_str(dom, node, name).map(|v| v.to_string())
+}
+
+/// Borrowing attribute lookup: the value `&str` points into the DOM's arena,
+/// so callers appending straight into an Arrow builder avoid the intermediate
+/// `String` allocation that `attr_of` makes.
+pub(crate) fn attr_str<'a>(dom: &'a SuccinctDom, node: u32, name: &str) -> Option<&'a str> {
+    dom.attrs(node).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
 fn values_for(dom: &SuccinctDom, record: u32, spec: &ColumnSpec) -> Values {
