@@ -12,3 +12,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 dist/
+
+# Claude Code local session/config (never publish)
+.claude/
