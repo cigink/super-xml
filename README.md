@@ -5,15 +5,21 @@ packaged as a **PySpark custom DataSource with no JVM native code**, so it runs
 on Databricks Serverless where JNI/JAR-native data sources are blocked.
 
 ```python
-import superxml  # registers nothing global; import the source class lazily
+import superxml
 
-df = (
-    spark.read.format("superxml")
-    .option("rowTag", "page")
-    .option("columns", '[{"name":"title","kind":"text","path":["title"],"type":"utf8"}]')
-    .load("/Volumes/.../wiki_dump.xml")
-)
-df.count()  # parsing distributes across executors, splitting the file by byte range
+COLUMNS = [
+    ("title", "text", ["title"], "", "utf8"),
+    ("id",    "attr", [],        "id", "utf8"),
+]
+
+# Split a large file by byte range across executors (default).
+df = superxml.read(spark, "/Volumes/.../wiki_dump.xml", "page", COLUMNS)
+
+# Same call, one flag, for a directory of many small files.
+df = superxml.read(spark, "/Volumes/.../manyfiles/", "order", COLUMNS,
+                   many_small_files=True)
+
+df.count()  # triggers the distributed parse
 ```
 
 ## Why this exists
@@ -72,15 +78,23 @@ All on Databricks Serverless (environment v2), input `wiki_139972.xml`
   accuracy-for-speed. Native XML runs entirely in the JVM with no Python-worker
   hop or FFI copies; super-xml wins despite paying all of that.
 
-## Two entry points
+## One call, two paths
 
-- `spark.read.format("superxml")` — the `SuperXmlSource` DataSource. Splits
+`superxml.read(spark, path, row_tag, columns, *, many_small_files=False)` is the
+single entry point. It dispatches to one of two underlying readers:
+
+- **default** — the `SuperXmlSource` DataSource (`format("superxml")`). Splits
   large files by byte range across executors. Use for files too big for one
-  machine.
-- `read_many_small_files(spark, path, row_tag, columns)` — a directory of many
-  small files, routed through Spark's JVM-side `binaryFile` listing/reads
-  (~3.2× faster than the DataSource on 65k small files). Refuses large files it
-  cannot split, via a size guard (opt out with `skip_size_stats=True`).
+  machine. Extra `**kwargs` pass through as DataSource options.
+- **`many_small_files=True`** — routes a directory of many small files through
+  Spark's JVM-side `binaryFile` listing/reads (~3.2× faster than the DataSource
+  on 65k small files). Refuses large files it cannot split, via a size guard
+  (opt out with `skip_size_stats=True`). Extra `**kwargs` forward to it.
+
+The two paths can't be a single `format(...).option(...)` call: the DataSource
+reader runs on an executor with no `SparkSession`, so it can't invoke
+`binaryFile` itself — that must happen on the driver. `read` hides that split
+behind one flag. You can still call either underlying reader directly.
 
 ## Build & test (from source)
 

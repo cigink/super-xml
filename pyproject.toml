@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "super-xml"
-version = "0.1.0"
+version = "0.1.1"
 description = "Distributed, splittable XML record parsing on the succinct DOM — a PySpark DataSource with no JVM native code (serverless-compatible)."
 license = "MIT"
 requires-python = ">=3.9"

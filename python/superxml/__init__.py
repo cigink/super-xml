@@ -1,6 +1,13 @@
 """super-xml: distributed, splittable XML record parsing on the succinct DOM.
 
-Three entry points:
+Start here:
+
+- `read(spark, path, row_tag, columns, *, many_small_files=False)` — the one
+  entry point most callers want. Default reads splittable large files via the
+  `format("superxml")` DataSource; flip `many_small_files=True` for a directory
+  of many small files. One signature over both underlying paths below.
+
+Underlying pieces (used by `read`, or directly if you prefer):
 
 - `parse_partition_records(doc: bytes, row_tag, start, end)` — the low-level
   native call (implemented in Rust via PyO3): parse the records a byte range
@@ -32,6 +39,7 @@ __all__ = [
     "parse_partition_arrow",
     "parse_partition_records",
     "SuperXmlSource",
+    "read",
     "read_many_small_files",
 ]
 
@@ -44,6 +52,10 @@ def __getattr__(name):
         from .datasource import SuperXmlSource
 
         return SuperXmlSource
+    if name == "read":
+        from .reader import read
+
+        return read
     if name == "read_many_small_files":
         from .binary_reader import read_many_small_files
 

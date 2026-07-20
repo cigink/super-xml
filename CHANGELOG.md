@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1
+
+### Added
+
+- `superxml.read(spark, path, row_tag, columns, *, many_small_files=False)` —
+  a single entry point over both readers. Default splits large files via the
+  `format("superxml")` DataSource; `many_small_files=True` dispatches to
+  `read_many_small_files` for a directory of small files. `columns` is the same
+  `(name, kind, path, attr, type)` tuple list both paths accept, so callers no
+  longer hand-write the JSON `columns` option or learn two call shapes. Extra
+  `**kwargs` forward to whichever reader the flag selects.
+
 ## 0.1.0
 
 First public release.
