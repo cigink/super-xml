@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -15,16 +15,16 @@ spark.range(1).count()  # warm-up
 # on correctness, report speedups. No bespoke timing code per experiment.
 #
 # THIS RUN is a Phase 0 VALIDATION, not a Phase 1 result: it compares
-# XmlSuccinctSource against itself (two configs of the same reader) purely to
+# SuperXmlSource against itself (two configs of the same reader) purely to
 # prove the harness plumbing -- interleaving, median/spread, the correctness
 # gate -- works correctly on real infrastructure before spending real cluster
 # time on actual competitor comparisons.
 import json
 
-from xml_succinct import XmlSuccinctSource
-from xml_succinct.benchmarking import interleaved_ab, summarize_comparison
+from superxml import SuperXmlSource
+from superxml.benchmarking import interleaved_ab, summarize_comparison
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 
 DIR = "/Volumes/workspace/default/polars_xml_data/mixedbatch"  # existing data, no new copies
 columns = json.dumps([
@@ -35,7 +35,7 @@ columns = json.dumps([
 
 def reader(max_partition_bytes=None):
     def fn():
-        r = spark.read.format("xmlsuccinct").option("rowTag", "page").option("columns", columns)
+        r = spark.read.format("superxml").option("rowTag", "page").option("columns", columns)
         if max_partition_bytes is not None:
             r = r.option("maxPartitionBytes", str(max_partition_bytes))
         return r.load(DIR)

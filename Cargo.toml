@@ -1,17 +1,22 @@
 [package]
-name = "pyspark_succinct"
+name = "superxml"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Byte-range splittable XML record parsing on top of the succinct DOM, for distributed engines (Spark)."
 
 [lib]
-name = "pyspark_succinct"
+name = "superxml"
 # rlib so `cargo test` can exercise the pure-Rust core without any Python
 # toolchain; cdylib so `maturin` can build the Python extension wheel.
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 xml_dom_compress = { path = "../xml-dom-compress" }
+# SIMD-accelerated substring search for the record-boundary scans below --
+# already pulled in transitively (regex/quick-xml), pinning it directly here
+# so those scans get the fast path instead of a naive byte-by-byte compare.
+memchr = "2"
 # PyO3 is only pulled in when building the wheel (feature "python"); plain
 # `cargo test` never compiles it, so the core stays testable with no Python
 # dev headers / maturin present.

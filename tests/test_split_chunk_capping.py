@@ -10,8 +10,8 @@ import pytest
 
 pytest.importorskip("pyspark")
 
-from xml_succinct import _sizing  # noqa: E402
-from xml_succinct.datasource import RangePartition, _XmlSuccinctReader  # noqa: E402
+from superxml import _sizing  # noqa: E402
+from superxml.datasource import RangePartition, _SuperXmlReader  # noqa: E402
 
 
 def test_split_chunk_target_is_capped_below_bin_pack_ceiling():
@@ -26,7 +26,7 @@ def test_large_file_bulk_produces_safe_chunk_sizes_under_auto_sizing():
     # bin-packing target clamps to 512 MB, but every RangePartition's chunk
     # must still be capped at the safe (empirically-proven) ceiling.
     files = [(f"f{i}", 1_800_000_000) for i in range(100)]
-    r = _XmlSuccinctReader({"rowtag": "page", "columns": "[]"})
+    r = _SuperXmlReader({"rowtag": "page", "columns": "[]"})
     r.target = r._resolve_target(files)
     assert r.target == 512 * 1024 * 1024  # confirms this test exercises the clamp
 

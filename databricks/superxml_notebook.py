@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -8,9 +8,9 @@ dbutils.library.restartPython()
 import json
 import time
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 
 INPUT = "/Volumes/workspace/default/polars_xml_data/wiki_139972.xml"
 ROW_TAG = "page"
@@ -24,7 +24,7 @@ columns = json.dumps([
     {"name": "revision_ts", "kind": "text", "path": ["revision", "timestamp"], "type": "utf8"},
 ])
 
-df = (spark.read.format("xmlsuccinct")
+df = (spark.read.format("superxml")
       .option("rowTag", ROW_TAG)
       .option("columns", columns)
       .option("maxPartitionBytes", str(MAX_PART_BYTES))

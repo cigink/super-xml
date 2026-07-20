@@ -1,4 +1,4 @@
-# Running xml-succinct on Databricks Serverless
+# Running super-xml on Databricks Serverless
 
 The whole reason this is a *Python* DataSource with a CPython native extension
 (not a JNI/JAR DataSource) is that **Databricks Serverless blocks JVM native
@@ -20,7 +20,7 @@ docker run --rm --platform linux/amd64 \
   -w /io/pyspark-succinct \
   -e CARGO_TARGET_DIR=/tmp/target \
   ghcr.io/pyo3/maturin build --release --out /io/pyspark-succinct/dist
-# -> dist/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# -> dist/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 ```
 
 The wheel is `abi3` (one wheel for CPython 3.9+) and manylinux2014-compliant
@@ -33,7 +33,7 @@ Put the wheel somewhere the job can `pip install` from — simplest is a Unity
 Catalog **Volume**:
 
 ```bash
-databricks fs cp dist/xml_succinct-*.whl \
+databricks fs cp dist/super_xml-*.whl \
   dbfs:/Volumes/main/default/wheels/  # or use the UI / databricks CLI
 ```
 
@@ -58,24 +58,24 @@ environments:
     spec:
       client: "2"          # serverless environment version 2
       dependencies:
-        - /Volumes/main/default/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+        - /Volumes/main/default/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 ```
 
 ## 4. Or try it in a serverless notebook first
 
 ```python
-%pip install /Volumes/main/default/wheels/xml_succinct-0.1.0-*.whl
+%pip install /Volumes/main/default/wheels/super_xml-0.1.0-*.whl
 dbutils.library.restartPython()
 
 import json
-from xml_succinct import XmlSuccinctSource
-spark.dataSource.register(XmlSuccinctSource)
+from superxml import SuperXmlSource
+spark.dataSource.register(SuperXmlSource)
 
 cols = json.dumps([
   {"name":"title","kind":"text","path":["title"],"type":"utf8"},
   {"name":"id","kind":"text","path":["id"],"type":"int64"},
 ])
-df = (spark.read.format("xmlsuccinct")
+df = (spark.read.format("superxml")
       .option("rowTag","page").option("columns", cols)
       .load("/Volumes/main/default/xml/wiki.xml"))
 df.count(); df.show()

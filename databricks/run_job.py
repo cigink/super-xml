@@ -1,7 +1,7 @@
-"""Databricks Serverless job entry point: read large XML with xml-succinct.
+"""Databricks Serverless job entry point: read large XML with super-xml.
 
 Runs as a Python-script job task on serverless compute (environment version 2
-/ DBR 15.4+). The `xml-succinct` wheel must be attached as a dependency (see
+/ DBR 15.4+). The `super-xml` wheel must be attached as a dependency (see
 databricks/README.md). No JVM native code is involved, so serverless permits
 it — the parsing runs in the executor Python workers via the CPython
 extension, and only columnar Arrow batches cross into the JVM.
@@ -17,12 +17,12 @@ import sys
 
 from pyspark.sql import SparkSession
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
 
 def main(input_path: str, row_tag: str) -> None:
     spark = SparkSession.builder.getOrCreate()
-    spark.dataSource.register(XmlSuccinctSource)
+    spark.dataSource.register(SuperXmlSource)
 
     # Column projection — adjust to the document. This example targets the
     # MediaWiki <page> shape: title (text), id (text->int), and the revision's
@@ -36,7 +36,7 @@ def main(input_path: str, row_tag: str) -> None:
     )
 
     df = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", row_tag)
         .option("columns", columns)
         # 128 MB byte-range splits for large single files; tune per cluster.

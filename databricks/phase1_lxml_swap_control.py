@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl lxml
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl lxml
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -20,7 +20,7 @@ import json
 
 import pyarrow as pa
 
-from xml_succinct.benchmarking import interleaved_ab, summarize_comparison
+from superxml.benchmarking import interleaved_ab, summarize_comparison
 
 SMALL_DIR = "/Volumes/workspace/default/polars_xml_data/smallfiles"
 ROW_TAG = "page"
@@ -33,7 +33,7 @@ ARROW_SCHEMA = pa.schema([("title", pa.string()), ("id", pa.int64())])
 
 
 def process_batch_rust(iterator):
-    from xml_succinct._native import parse_partition_arrow
+    from superxml._native import parse_partition_arrow
 
     for batch in iterator:
         contents = batch.column("content")

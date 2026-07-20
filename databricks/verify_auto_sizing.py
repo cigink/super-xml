@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -16,9 +16,9 @@ spark.range(1).count()  # warm-up, see verify_binary_reader.py for why
 #      128 MB default, proving it's really computing from the input
 import json
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 
 MIXED_DIR = "/Volumes/workspace/default/polars_xml_data/mixedbatch"
 columns = json.dumps([
@@ -27,13 +27,13 @@ columns = json.dumps([
 ])
 
 # COMMAND ----------
-df_auto = (spark.read.format("xmlsuccinct")
+df_auto = (spark.read.format("superxml")
            .option("rowTag", "page")
            .option("columns", columns)
            .load(MIXED_DIR))  # no maxPartitionBytes -> "auto" default
 count_auto = df_auto.count()
 
-df_fixed = (spark.read.format("xmlsuccinct")
+df_fixed = (spark.read.format("superxml")
             .option("rowTag", "page")
             .option("columns", columns)
             .option("maxPartitionBytes", str(128 * 1024 * 1024))

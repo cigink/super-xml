@@ -9,7 +9,7 @@ Arrow conversion, not just the pure-Rust extraction.
 import pyarrow as pa
 import pytest
 
-xml_succinct = pytest.importorskip("xml_succinct")  # skip until the wheel is built
+superxml = pytest.importorskip("superxml")  # skip until the wheel is built
 
 DOC = (
     b"<dblp>\n"
@@ -30,7 +30,7 @@ SCHEMA = [
 
 
 def _batch(start, end):
-    from xml_succinct import parse_partition_arrow
+    from superxml import parse_partition_arrow
 
     return parse_partition_arrow(DOC, "article", start, end, SCHEMA)
 

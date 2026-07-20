@@ -1,13 +1,13 @@
 """Many-small-files reader: `binaryFile` + `mapInArrow`.
 
-This is a *separate entry point* from `XmlSuccinctSource`
-(`spark.read.format("xmlsuccinct")`), not a mode of it — and that separation
+This is a *separate entry point* from `SuperXmlSource`
+(`spark.read.format("superxml")`), not a mode of it — and that separation
 is deliberate, not a shortcut. `DataSourceReader.read(partition)` runs inside
 an executor task with no `SparkSession` available, so it cannot itself call
 `spark.read.format("binaryFile")`; that call has to happen at the driver
 while composing the DataFrame. Keeping this as its own function means:
 
-  - `format("xmlsuccinct")` reads (single files, byte-range-split large
+  - `format("superxml")` reads (single files, byte-range-split large
     files, file-trigger/streaming micro-batches) are a completely different
     code path that never imports this module — zero overhead, not "the
     branch isn't taken" but "the code isn't in the call graph at all."
@@ -22,7 +22,7 @@ file cost and the FUSE-mount concurrency ceiling that capped client-side
 threading at ~1.4x. See ../databricks/RESULTS.md for the full comparison.
 
 This reader also applies the same input-based auto-sizing that gave
-XmlSuccinctSource a 2.01x speedup (see _sizing.py) — but to `binaryFile`'s
+SuperXmlSource a 2.01x speedup (see _sizing.py) — but to `binaryFile`'s
 OWN partitioning, via the real `spark.sql.files.maxPartitionBytes` config,
 since `binaryFile` is Spark's built-in source and has no `.option()` hook of
 ours to receive a target through. This is a DELIBERATE, DOCUMENTED SIDE
@@ -54,7 +54,7 @@ _SPARK_TYPE = {
 # Default guard: binaryFile loads each whole file into memory as one column
 # value, with no byte-range splitting. Fine for small files; a large file
 # routed here loads whole into a single task instead of being split across
-# executors by XmlSuccinctSource's normal path — a real regression, not a
+# executors by SuperXmlSource's normal path — a real regression, not a
 # style choice. So by default we refuse files above this size and point the
 # caller at the byte-range-splitting reader instead.
 DEFAULT_MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -69,48 +69,68 @@ def read_many_small_files(
     path: str,
     row_tag: str,
     columns: List[ColumnSpec],
-    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    max_file_bytes: Optional[int] = DEFAULT_MAX_FILE_BYTES,
     target_partitions: Optional[int] = 200,
+    skip_size_stats: bool = False,
 ):
     """Read many small XML files under `path` into a DataFrame.
 
     `columns`: list of (name, kind, child_path, attr_name, type) tuples —
     kind is "text" or "attr", type is one of utf8/int64/float64/bool/list_utf8.
-    Same shape `XmlSuccinctSource`'s `columns` JSON option produces after
+    Same shape `SuperXmlSource`'s `columns` JSON option produces after
     parsing, so callers can share a column-spec builder between the two.
 
     Raises `ValueError` (before any parsing happens — this is a metadata-only
     check) if any file exceeds `max_file_bytes`, since binaryFile cannot
-    split a large file the way `format("xmlsuccinct")` does.
+    split a large file the way `format("superxml")` does. Pass `None` to
+    skip this check entirely.
 
     `target_partitions` (default 200): drives the same input-based auto-sizing
-    formula as `XmlSuccinctSource`'s `maxPartitionBytes="auto"`, applied here
+    formula as `SuperXmlSource`'s `maxPartitionBytes="auto"`, applied here
     via Spark's own `spark.sql.files.maxPartitionBytes`/`openCostInBytes`
     configs (see this module's docstring for why that's a session-level side
     effect, not a scoped setting). Pass `None` to leave Spark's file-source
     config untouched.
+
+    `skip_size_stats` (default False): opt out of the one-time length-stats
+    aggregation (`.agg(...).collect()`) entirely. That collect is a real,
+    non-cached Spark action; it's cheap next to the parse, but in a tight
+    benchmark loop that calls this function once per timed iteration it adds
+    up. This is the ONLY way to skip it, and it is deliberately explicit:
+    the OOM guard (`max_file_bytes`) fundamentally needs `max_len`, which
+    only the collect can supply, so skipping the collect necessarily disables
+    the guard. Requiring a dedicated flag (rather than inferring "skip" from
+    `max_file_bytes=None` plus `target_partitions=None`) keeps the caller from
+    silently losing large-file protection as a side effect of unrelated
+    tuning. When set, `max_file_bytes` and `target_partitions` are ignored.
     """
     from pyspark.sql import functions as F
 
     raw = spark.read.format("binaryFile").load(path).select("path", "length", "content")
 
-    stats = raw.agg(
-        F.max("length").alias("max_len"),
-        F.sum("length").alias("total_len"),
-        F.count("length").alias("n"),
-    ).collect()[0]
-    max_len, total_len, num_files = stats["max_len"], stats["total_len"], stats["n"]
+    need_stats = not skip_size_stats and (
+        max_file_bytes is not None or target_partitions is not None
+    )
+    if need_stats:
+        stats = raw.agg(
+            F.max("length").alias("max_len"),
+            F.sum("length").alias("total_len"),
+            F.count("length").alias("n"),
+        ).collect()[0]
+        max_len, total_len, num_files = stats["max_len"], stats["total_len"], stats["n"]
 
-    if max_len is not None and max_len > max_file_bytes:
-        raise ValueError(
-            f"read_many_small_files: found a file of {max_len} bytes under "
-            f"{path!r}, exceeding max_file_bytes={max_file_bytes}. This reader "
-            f"loads each file whole (no byte-range splitting) — for large "
-            f"files use spark.read.format('xmlsuccinct') instead, which "
-            f"splits them across executors. Raise max_file_bytes only if you "
-            f"are certain a whole-file-per-task load fits comfortably in one "
-            f"executor's memory."
-        )
+        if max_file_bytes is not None and max_len is not None and max_len > max_file_bytes:
+            raise ValueError(
+                f"read_many_small_files: found a file of {max_len} bytes under "
+                f"{path!r}, exceeding max_file_bytes={max_file_bytes}. This reader "
+                f"loads each file whole (no byte-range splitting) — for large "
+                f"files use spark.read.format('superxml') instead, which "
+                f"splits them across executors. Raise max_file_bytes only if you "
+                f"are certain a whole-file-per-task load fits comfortably in one "
+                f"executor's memory."
+            )
+    else:
+        total_len, num_files = 0, 0
 
     if target_partitions is not None and num_files:
         auto_target = _sizing.compute_auto_target(total_len or 0, num_files, target_partitions)
@@ -134,7 +154,7 @@ def read_many_small_files(
 
     def process_batch(iterator):
         # Import inside the function: this runs in the executor's Python
-        # worker, not the driver — matches XmlSuccinctSource's own convention.
+        # worker, not the driver — matches SuperXmlSource's own convention.
         from ._native import parse_arrow_binary_column
         import pyarrow as pa
 

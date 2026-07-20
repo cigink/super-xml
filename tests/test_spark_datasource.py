@@ -1,4 +1,4 @@
-"""End-to-end test of the XmlSuccinctSource in a real (local) Spark session.
+"""End-to-end test of the SuperXmlSource in a real (local) Spark session.
 
 Exercises the full path a Databricks serverless job would: register the Python
 DataSource, plan partitions (driver), read+parse+extract to Arrow (executors),
@@ -13,10 +13,10 @@ import os
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
-pytest.importorskip("xml_succinct")
+pytest.importorskip("superxml")
 
 from pyspark.sql import SparkSession  # noqa: E402
-from xml_succinct import XmlSuccinctSource  # noqa: E402
+from superxml import SuperXmlSource  # noqa: E402
 
 DOC = (
     b"<dblp>\n"
@@ -42,11 +42,11 @@ COLUMNS = json.dumps(
 def spark():
     s = (
         SparkSession.builder.master("local[2]")
-        .appName("xmlsuccinct-test")
+        .appName("superxml-test")
         .config("spark.sql.shuffle.partitions", "2")
         .getOrCreate()
     )
-    s.dataSource.register(XmlSuccinctSource)
+    s.dataSource.register(SuperXmlSource)
     yield s
     s.stop()
 
@@ -61,7 +61,7 @@ def _write(tmp_path, name, data):
 def test_reads_xml_as_dataframe(spark, tmp_path):
     path = _write(tmp_path, "one.xml", DOC)
     df = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", COLUMNS)
         .load(path)
@@ -79,7 +79,7 @@ def test_multiple_files_union(spark, tmp_path):
     _write(tmp_path, "a.xml", DOC)
     _write(tmp_path, "b.xml", DOC)
     df = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", COLUMNS)
         .load(str(tmp_path))
@@ -101,7 +101,7 @@ def test_manifest_parquet_skips_listing(spark, tmp_path):
         pa.table({"path": [p1, p2], "size": [len(DOC), len(DOC)]}), idx
     )
     df = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", COLUMNS)
         .option("manifest", idx)
@@ -115,13 +115,13 @@ def test_byte_range_split_matches_single_partition(spark, tmp_path):
     # split into byte ranges — the DataFrame must still match the whole parse.
     path = _write(tmp_path, "big.xml", DOC)
     whole = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", COLUMNS)
         .load(path)
     )
     split = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", COLUMNS)
         .option("maxPartitionBytes", "64")  # << record size -> multiple ranges

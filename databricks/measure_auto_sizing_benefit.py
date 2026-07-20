@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -8,7 +8,7 @@ dbutils.library.restartPython()
 spark.range(1).count()  # warm-up
 
 # COMMAND ----------
-# Real A/B on the DEFAULT reader (format("xmlsuccinct"), not the special
+# Real A/B on the DEFAULT reader (format("superxml"), not the special
 # binaryFile hybrid) against the existing 65,536-small-file dataset:
 #   old fixed 128 MB target (~80 partitions, real-bytes-only bin-packing)
 #   vs. new auto default (~533 partitions expected, open-cost-padded)
@@ -17,9 +17,9 @@ spark.range(1).count()  # warm-up
 import json
 import time
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 
 MANIFEST = "/Volumes/workspace/default/polars_xml_data/xml_index_parquet"
 SMALL_DIR = "/Volumes/workspace/default/polars_xml_data/smallfiles"
@@ -30,7 +30,7 @@ columns = json.dumps([
 
 
 def run(max_partition_bytes):
-    opts = (spark.read.format("xmlsuccinct")
+    opts = (spark.read.format("superxml")
             .option("rowTag", "page")
             .option("columns", columns)
             .option("manifest", MANIFEST))

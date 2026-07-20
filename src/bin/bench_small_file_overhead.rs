@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use pyspark_succinct::{extract, Batch, ColumnSpec, ColumnType, Selector};
+use superxml::{extract, Batch, ColumnSpec, ColumnType, Selector};
 use xml_dom_compress::succinct;
 
 fn main() {

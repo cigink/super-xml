@@ -12,13 +12,13 @@ import pytest
 
 pytest.importorskip("pyspark")
 
-from xml_succinct.datasource import _XmlSuccinctReader  # noqa: E402
+from superxml.datasource import _SuperXmlReader  # noqa: E402
 
 
 def _reader(**opts):
     base = {"rowtag": "page", "columns": "[]"}
     base.update(opts)
-    return _XmlSuccinctReader(base)
+    return _SuperXmlReader(base)
 
 
 def test_explicit_value_bypasses_auto():

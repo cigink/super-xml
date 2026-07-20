@@ -34,7 +34,7 @@ from . import _sizing
 _SPLIT_FACTOR = 1.5
 _NONSEEKABLE_SUFFIXES = (".gz", ".bz2", ".zip")
 
-# xml-succinct column type -> Spark DDL type
+# super-xml column type -> Spark DDL type
 _SPARK_TYPE = {
     "utf8": "string",
     "int64": "bigint",
@@ -78,20 +78,20 @@ def _is_splittable(path: str, has_row_tag: bool) -> bool:
     return not path.lower().endswith(_NONSEEKABLE_SUFFIXES)
 
 
-class XmlSuccinctSource(DataSource):
+class SuperXmlSource(DataSource):
     @classmethod
     def name(cls) -> str:
-        return "xmlsuccinct"
+        return "superxml"
 
     def schema(self):
         cols = json.loads(_lower(self.options)["columns"])
         return ", ".join(f"{c['name']} {_SPARK_TYPE[c['type']]}" for c in cols)
 
     def reader(self, schema) -> "DataSourceReader":
-        return _XmlSuccinctReader(_lower(self.options))
+        return _SuperXmlReader(_lower(self.options))
 
 
-class _XmlSuccinctReader(DataSourceReader):
+class _SuperXmlReader(DataSourceReader):
     def __init__(self, options: dict):
         self.options = options  # already lower-cased by reader()
         self.row_tag = options["rowtag"]

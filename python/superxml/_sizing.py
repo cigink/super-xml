@@ -1,5 +1,5 @@
 """Shared input-based partition-sizing heuristic, used by both
-`XmlSuccinctSource` (its own bin-packing/split logic) and
+`SuperXmlSource` (its own bin-packing/split logic) and
 `read_many_small_files` (which sets Spark's own `spark.sql.files.*` file-
 source configs so `binaryFile`'s built-in partitioning benefits too).
 
@@ -19,7 +19,7 @@ own scaling-curve test: 14 tasks ran fine over ~7.5 concurrent slots).
 own default) is a size-planning input, not a promise about actual
 parallelism.
 
-Measured effect on the default XmlSuccinctSource reader: 2.01x throughput
+Measured effect on the default SuperXmlSource reader: 2.01x throughput
 (499.7s -> 248.9s) on a 65,536-small-file dataset, purely from switching to
 this heuristic as the default — see ../databricks/RESULTS.md.
 """

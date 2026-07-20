@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -32,7 +32,7 @@ for _attempt in range(5):
 import json
 import time
 
-from xml_succinct import read_many_small_files
+from superxml import read_many_small_files
 
 SMALL_DIR = "/Volumes/workspace/default/polars_xml_data/smallfiles"
 BIG_FILE = "/Volumes/workspace/default/polars_xml_data/wiki_139972.xml"

@@ -8,7 +8,7 @@ pyspark = pytest.importorskip("pyspark")
 
 from pyspark.sql import SparkSession  # noqa: E402
 
-from xml_succinct.benchmarking import (  # noqa: E402
+from superxml.benchmarking import (  # noqa: E402
     BenchmarkSummary,
     RunResult,
     checksum_dataframe,
@@ -23,7 +23,7 @@ from xml_succinct.benchmarking import (  # noqa: E402
 def spark():
     s = (
         SparkSession.builder.master("local[2]")
-        .appName("xmlsuccinct-benchmarking-test")
+        .appName("superxml-benchmarking-test")
         .getOrCreate()
     )
     yield s

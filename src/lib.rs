@@ -31,65 +31,105 @@ pub use extract::{extract, Batch, ColumnData, ColumnSpec, ColumnType, Selector};
 const SYNTH_OPEN: &[u8] = b"<__succinct_partition_root__>";
 const SYNTH_CLOSE: &[u8] = b"</__succinct_partition_root__>";
 
-/// Position of the first record-opening tag (`<rowTag` followed by
-/// whitespace, `>`, or `/`) at or after `from`. The trailing-char check
-/// prevents `rowTag="rec"` from matching `<record>`.
-fn find_record_start(doc: &[u8], row_tag: &str, from: usize) -> Option<usize> {
-    let mut needle = Vec::with_capacity(row_tag.len() + 1);
-    needle.push(b'<');
-    needle.extend_from_slice(row_tag.as_bytes());
-    let n = needle.len();
-    let mut i = from;
-    while i + n < doc.len() {
-        if &doc[i..i + n] == needle.as_slice() {
-            let after = doc[i + n];
-            if after == b'>' || after == b'/' || after.is_ascii_whitespace() {
-                return Some(i);
+/// Precomputed record-boundary matchers for one fixed `row_tag`.
+///
+/// The needle bytes (`<tag` / `</tag>`) and `memchr`'s SIMD Finder
+/// preprocessing are built ONCE here and reused for every scan. This matters
+/// because `parse_binary_values` calls `parse_partition` once per document in
+/// a batch, all with the same tag — rebuilding the needle `Vec` and the
+/// Finder on every call (as the free-function version did) is thousands of
+/// redundant allocations and preprocessing passes per batch. The Finders are
+/// `into_owned()` so the scanner owns its needle copies (no borrow tie).
+struct RecordScanner {
+    open: memchr::memmem::Finder<'static>, // matches "<tag"
+    open_len: usize,
+    close: memchr::memmem::FinderRev<'static>, // matches "</tag>"
+    close_len: usize,
+}
+
+impl RecordScanner {
+    fn new(row_tag: &str) -> Self {
+        let mut open = Vec::with_capacity(row_tag.len() + 1);
+        open.push(b'<');
+        open.extend_from_slice(row_tag.as_bytes());
+        let mut close = Vec::with_capacity(row_tag.len() + 3);
+        close.extend_from_slice(b"</");
+        close.extend_from_slice(row_tag.as_bytes());
+        close.push(b'>');
+        RecordScanner {
+            open_len: open.len(),
+            close_len: close.len(),
+            open: memchr::memmem::Finder::new(&open).into_owned(),
+            close: memchr::memmem::FinderRev::new(&close).into_owned(),
+        }
+    }
+
+    /// Position of the first record-opening tag (`<rowTag` followed by
+    /// whitespace, `>`, or `/`) at or after `from`. The trailing-char check
+    /// prevents `rowTag="rec"` from matching `<record>`.
+    ///
+    /// `from` can legitimately land past the end of `doc`: a partition's
+    /// planned byte range is computed from the file's size at plan time, but
+    /// the executor may read a file that has since shrunk/truncated, leaving
+    /// `end` (and thus a caller's `from`) beyond the bytes actually read.
+    /// Slicing `&doc[from..]` would panic; there is simply no record here.
+    fn find_record_start(&self, doc: &[u8], from: usize) -> Option<usize> {
+        if from >= doc.len() {
+            return None;
+        }
+        let hay = &doc[from..];
+        let mut pos = 0;
+        while let Some(i) = self.open.find(&hay[pos..]) {
+            let idx = pos + i;
+            let after = idx + self.open_len;
+            if after < hay.len() {
+                let ch = hay[after];
+                if ch == b'>' || ch == b'/' || ch.is_ascii_whitespace() {
+                    return Some(from + idx);
+                }
             }
+            pos = idx + 1;
         }
-        i += 1;
+        None
     }
-    None
-}
 
-/// Byte offset just past the last record-closing tag (`</rowTag>`) at or
-/// after `from` — used only for the final partition, which has no following
-/// record-open to bound against.
-fn find_last_record_close_end(doc: &[u8], row_tag: &str, from: usize) -> Option<usize> {
-    let mut needle = Vec::with_capacity(row_tag.len() + 3);
-    needle.extend_from_slice(b"</");
-    needle.extend_from_slice(row_tag.as_bytes());
-    needle.push(b'>');
-    let n = needle.len();
-    let mut last = None;
-    let mut i = from;
-    while i + n <= doc.len() {
-        if &doc[i..i + n] == needle.as_slice() {
-            last = Some(i + n);
-            i += n;
-        } else {
-            i += 1;
+    /// Byte offset just past the last record-closing tag (`</rowTag>`) at or
+    /// after `from` — used only for the final partition, which has no
+    /// following record-open to bound against. A single SIMD reverse search
+    /// finds the rightmost match directly. Same truncation guard as
+    /// `find_record_start`.
+    fn find_last_record_close_end(&self, doc: &[u8], from: usize) -> Option<usize> {
+        if from >= doc.len() {
+            return None;
         }
+        let hay = &doc[from..];
+        self.close.rfind(hay).map(|i| from + i + self.close_len)
     }
-    last
-}
 
-/// The `[start_byte, end_byte)` slice of `doc` containing exactly the whole
-/// records this partition owns, or `None` if it owns no complete record.
-fn owned_slice(doc: &[u8], row_tag: &str, start: usize, end: usize) -> Option<(usize, usize)> {
-    let rs0 = find_record_start(doc, row_tag, start)?;
-    // Upper bound: the first record-open at/after `end` is the first record
-    // this partition does NOT own — slice up to (not including) it. If there
-    // is none, this is the final partition: slice to the last record-close.
-    let slice_end = match find_record_start(doc, row_tag, end) {
-        Some(next_owner) => next_owner,
-        None => find_last_record_close_end(doc, row_tag, rs0)?,
-    };
-    (slice_end > rs0).then_some((rs0, slice_end))
+    /// The `[start_byte, end_byte)` slice of `doc` containing exactly the
+    /// whole records this partition owns, or `None` if it owns no complete
+    /// record.
+    fn owned_slice(&self, doc: &[u8], start: usize, end: usize) -> Option<(usize, usize)> {
+        let rs0 = self.find_record_start(doc, start)?;
+        // Upper bound: the first record-open at/after `end` is the first
+        // record this partition does NOT own — slice up to (not including)
+        // it. If there is none, this is the final partition: slice to the
+        // last record-close.
+        let slice_end = match self.find_record_start(doc, end) {
+            Some(next_owner) => next_owner,
+            None => self.find_last_record_close_end(doc, rs0)?,
+        };
+        (slice_end > rs0).then_some((rs0, slice_end))
+    }
 }
 
 /// Parse the records this partition owns out of the byte range `[start, end)`
 /// of `doc`, returning them as children of a synthetic root node (id 0).
+///
+/// Convenience wrapper that builds a fresh `RecordScanner` per call — right
+/// for one-shot callers (a single byte-range partition). The per-document
+/// batch loop uses `parse_partition_with` instead, sharing one scanner across
+/// every document so the needle/Finder is built once, not per call.
 ///
 /// A partition owning no complete record yields an empty document (root with
 /// no children) rather than an error — the common, expected case for a range
@@ -100,15 +140,35 @@ pub fn parse_partition(
     start: usize,
     end: usize,
 ) -> Result<SuccinctDom, ParseError> {
-    let slice = owned_slice(doc, row_tag, start, end);
-    let body_len = slice.map_or(0, |(s, e)| e - s);
-    let mut wrapped = Vec::with_capacity(SYNTH_OPEN.len() + SYNTH_CLOSE.len() + body_len);
-    wrapped.extend_from_slice(SYNTH_OPEN);
-    if let Some((s, e)) = slice {
-        wrapped.extend_from_slice(&doc[s..e]);
-    }
-    wrapped.extend_from_slice(SYNTH_CLOSE);
-    succinct::parse(&wrapped[..])
+    parse_partition_with(&RecordScanner::new(row_tag), doc, start, end)
+}
+
+/// Like `parse_partition`, but with a caller-provided `RecordScanner` — hoist
+/// the scanner out of a per-document loop to avoid rebuilding the needle and
+/// SIMD Finder for every document sharing the same `row_tag`.
+fn parse_partition_with(
+    scanner: &RecordScanner,
+    doc: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<SuccinctDom, ParseError> {
+    use std::io::{Cursor, Read};
+    let slice = scanner.owned_slice(doc, start, end);
+    let body: &[u8] = match slice {
+        Some((s, e)) => &doc[s..e],
+        None => &[],
+    };
+    // Stitch the synthetic root around `body` via chained readers rather than
+    // memcpy-ing all three parts into one fresh `Vec`. This is NOT end-to-end
+    // zero-copy: `succinct::parse` drives quick-xml's `read_event_into`, which
+    // copies each event into its own buffer no matter the reader's shape. The
+    // one concrete saving here is the upfront wrapper allocation+copy of
+    // `body` (borrowed straight from the caller's Arrow buffer on the
+    // many-small-files path) — the chain reads those bytes in place instead.
+    let reader = Cursor::new(SYNTH_OPEN)
+        .chain(Cursor::new(body))
+        .chain(Cursor::new(SYNTH_CLOSE));
+    succinct::parse(reader)
 }
 
 /// Canonical structural signature of a subtree — tag, sorted attributes,
@@ -363,6 +423,10 @@ mod python {
         // One set of builders for the whole Arrow batch; each doc's records
         // append straight in (no per-doc Batch, no concat).
         let mut builders: Vec<ColBuilder> = specs.iter().map(|s| ColBuilder::new(s.ty)).collect();
+        // Build the record-boundary matchers once for the whole batch --
+        // row_tag is invariant across every document here, so the needle and
+        // SIMD Finder are shared, not rebuilt per document.
+        let scanner = crate::RecordScanner::new(row_tag);
         for i in 0..array.len() {
             if array.is_null(i) {
                 continue;
@@ -371,7 +435,7 @@ mod python {
             if doc.is_empty() {
                 continue;
             }
-            let dom = crate::parse_partition(doc, row_tag, 0, doc.len()).map_err(|e| e.to_string())?;
+            let dom = crate::parse_partition_with(&scanner, doc, 0, doc.len()).map_err(|e| e.to_string())?;
             append_dom_records(&mut builders, &dom, row_tag, specs);
         }
         Ok(builders.into_iter().map(ColBuilder::finish).collect())
@@ -470,6 +534,20 @@ mod tests {
             all.extend(records_of(&dom, row_tag));
         }
         all
+    }
+
+    #[test]
+    fn out_of_range_from_returns_none_not_panic() {
+        // A truncated read can leave `start`/`end` past the bytes actually
+        // present. The scans must return None, not panic on the slice.
+        let past = DOC.len() + 100;
+        let scanner = RecordScanner::new("rec");
+        assert_eq!(scanner.find_record_start(DOC, past), None);
+        assert_eq!(scanner.find_record_start(DOC, DOC.len()), None);
+        assert_eq!(scanner.find_last_record_close_end(DOC, past), None);
+        // And the full partition path stays graceful with an over-range range.
+        let dom = parse_partition(DOC, "rec", past, past + 50).unwrap();
+        assert_eq!(records_of(&dom, "rec").len(), 0);
     }
 
     #[test]

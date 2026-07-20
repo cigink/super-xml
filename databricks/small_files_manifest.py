@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -31,16 +31,16 @@ print("wrote UC table", INDEX_TABLE, "and parquet index")
 # COMMAND ----------
 import json
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 columns = json.dumps([
     {"name": "title", "kind": "text", "path": ["title"], "type": "utf8"},
     {"name": "id", "kind": "text", "path": ["id"], "type": "int64"},
 ])
 
 # Parse ALL 65k files, reading the manifest (no directory listing).
-df = (spark.read.format("xmlsuccinct")
+df = (spark.read.format("superxml")
       .option("rowTag", "page")
       .option("columns", columns)
       .option("manifest", INDEX_PARQUET_DIR)   # reader reads the parquet index

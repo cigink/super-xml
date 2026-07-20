@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install --force-reinstall --no-deps /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -16,8 +16,8 @@ spark.range(1).count()  # warm-up
 # real nested navigation, not just top-level fields.
 import json
 
-from xml_succinct import read_many_small_files
-from xml_succinct.benchmarking import run_n_times
+from superxml import read_many_small_files
+from superxml.benchmarking import run_n_times
 
 NESTED_DIR = "/Volumes/workspace/default/polars_xml_data/nestedfiles"
 ROW_TAG = "order"
@@ -30,11 +30,19 @@ COLUMNS = [
 
 
 def fn():
-    return read_many_small_files(spark, NESTED_DIR, ROW_TAG, COLUMNS)
+    # skip_size_stats=True: skip the length-stats collect (guard + auto-sizing)
+    # entirely for this benchmark run -- lxml's fn() has no equivalent pass, so
+    # leaving it in was extra Spark-action cost paid only on the rust side,
+    # every timed iteration. Explicit flag, not max_file_bytes=None, so the
+    # opt-out (and its loss of the large-file guard) is deliberate.
+    return read_many_small_files(
+        spark, NESTED_DIR, ROW_TAG, COLUMNS,
+        skip_size_stats=True,
+    )
 
 
 # COMMAND ----------
-results = run_n_times(fn, n=6, discard_first=True)  # 5 kept: fast first look
+results = run_n_times(fn, n=6, discard_first=True)  # 5 kept
 
 # COMMAND ----------
 secs = [r.seconds for r in results]

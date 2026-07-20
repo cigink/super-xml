@@ -5,7 +5,7 @@ Spark 3.5 / DBR 15.4), reading from a Unity Catalog Volume, wheel installed via
 `%pip`. Input: `wiki_139972.xml` (1,753 MB MediaWiki dump, 139,972 `<page>`
 records).
 
-## Scale + correctness (xml-succinct alone)
+## Scale + correctness (super-xml alone)
 
 Parsed **139,972 / 139,972** records — every page, zero loss or duplication
 across ~14 distributed 128 MB byte-range partitions. Correct typed schema
@@ -21,10 +21,10 @@ same `count()` (forces full parse + extract):
 | reader | records | time | throughput |
 |---|---|---|---|
 | native Spark built-in `xml` | 139,972 | 79.1 s | 22 MB/s |
-| **xml-succinct** | **139,972** | **46.0 s** | **38 MB/s** |
+| **super-xml** | **139,972** | **46.0 s** | **38 MB/s** |
 
 - **counts match exactly** — a fair speed comparison, not accuracy-for-speed.
-- **xml-succinct is 1.72x faster.**
+- **super-xml is 1.72x faster.**
 
 ### Why the margin is notable
 
@@ -34,7 +34,7 @@ datasource efficiency. And native Spark XML has a structural *advantage* here:
 
 - native XML runs entirely in the JVM — no Python-worker hop, no Arrow
   boundary, no FFI copies;
-- xml-succinct pays all of that (Python worker, ~57 MB Arrow output crossing
+- super-xml pays all of that (Python worker, ~57 MB Arrow output crossing
   to the JVM, and a double 128 MB-per-task buffer copy at the PyO3 boundary,
   seen in the query profile: MapStage peak ~1.97 GB).
 
@@ -116,7 +116,7 @@ explained by cluster warm-up state rather than the sizing change itself.**
 `read_many_small_files` now also applies the auto-sizing formula to
 `binaryFile`'s own Spark file-source config
 (`spark.sql.files.maxPartitionBytes`), so its native partitioning benefits
-from the same input-based sizing as `XmlSuccinctSource`. One real platform
+from the same input-based sizing as `SuperXmlSource`. One real platform
 constraint found along the way: `spark.sql.files.openCostInBytes` is on
 Databricks Serverless's (Spark Connect) config disallow-list — setting it
 raises `CONFIG_NOT_AVAILABLE` — so only `maxPartitionBytes` is set, wrapped
@@ -158,7 +158,7 @@ input itself instead of a fixed 128 MB, mirroring Spark's own
 doesn't try to detect cluster size (Databricks Serverless has no
 `sparkContext` to query). Measured on the same 65,536-small-file dataset,
 same manifest (isolates the sizing effect from listing cost), on the
-**default reader** (`format("xmlsuccinct")`, not the special `binaryFile`
+**default reader** (`format("superxml")`, not the special `binaryFile`
 hybrid):
 
 | config | seconds | files/s |

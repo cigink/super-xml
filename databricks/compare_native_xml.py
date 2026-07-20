@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -8,9 +8,9 @@ dbutils.library.restartPython()
 import json
 import time
 
-from xml_succinct import XmlSuccinctSource
+from superxml import SuperXmlSource
 
-spark.dataSource.register(XmlSuccinctSource)
+spark.dataSource.register(SuperXmlSource)
 
 INPUT = "/Volumes/workspace/default/polars_xml_data/wiki_139972.xml"
 ROW_TAG = "page"
@@ -26,7 +26,7 @@ def timed(fn):
 # COMMAND ----------
 # --- Native Spark built-in XML data source ---
 # Explicit schema (no inference pass) so this measures parse speed, matching
-# what xml-succinct does (it also takes explicit columns). title + id are
+# what super-xml does (it also takes explicit columns). title + id are
 # unambiguous scalars -> clean apples-to-apples.
 native_err = None
 native_count = native_secs = None
@@ -40,12 +40,12 @@ except Exception as e:
     native_err = f"{type(e).__name__}: {e}"[:400]
 
 # COMMAND ----------
-# --- xml-succinct DataSource ---
+# --- super-xml DataSource ---
 columns = json.dumps([
     {"name": "title", "kind": "text", "path": ["title"], "type": "utf8"},
     {"name": "id", "kind": "text", "path": ["id"], "type": "int64"},
 ])
-succ_df = (spark.read.format("xmlsuccinct")
+succ_df = (spark.read.format("superxml")
            .option("rowTag", ROW_TAG)
            .option("columns", columns)
            .option("maxPartitionBytes", str(MAX_PART_BYTES))
@@ -62,7 +62,7 @@ summary = {
         {"error": native_err} if native_err else
         {"count": native_count, "seconds": native_secs, "mb_s": round(mb / native_secs)}
     ),
-    "xml_succinct": {"count": succ_count, "seconds": succ_secs, "mb_s": round(mb / succ_secs)},
+    "superxml": {"count": succ_count, "seconds": succ_secs, "mb_s": round(mb / succ_secs)},
     "counts_match": (native_count == succ_count) if native_count is not None else None,
 }
 if native_secs and succ_secs:

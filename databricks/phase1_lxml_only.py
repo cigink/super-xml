@@ -1,5 +1,5 @@
 # Databricks notebook source
-# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/xml_succinct-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl lxml
+# MAGIC %pip install /Volumes/workspace/default/polars_xml_data/wheels/super_xml-0.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl lxml
 
 # COMMAND ----------
 dbutils.library.restartPython()
@@ -13,13 +13,13 @@ spark.range(1).count()  # warm-up
 # possibility of session-level config leakage between candidates).
 #
 # The lxml equivalent: same binaryFile + mapInArrow scaffold, same columns,
-# same dataset, but no xml_succinct at all -- a plain, typical lxml-based
+# same dataset, but no superxml at all -- a plain, typical lxml-based
 # pipeline, exactly as someone would write it without our optimizations.
 import json
 
 import pyarrow as pa
 
-from xml_succinct.benchmarking import run_n_times  # only the harness, not the reader
+from superxml.benchmarking import run_n_times  # only the harness, not the reader
 
 SMALL_DIR = "/Volumes/workspace/default/polars_xml_data/smallfiles"
 ROW_TAG = "page"

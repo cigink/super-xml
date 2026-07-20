@@ -1,7 +1,7 @@
 """Tests for read_many_small_files (the binaryFile + mapInArrow reader).
 
 Separate from test_spark_datasource.py deliberately: this exercises a
-different code path from XmlSuccinctSource (see binary_reader.py's module
+different code path from SuperXmlSource (see binary_reader.py's module
 docstring for why it must be), and these tests confirm that difference is
 safe — correctness matches the normal reader, and the large-file guard
 actually stops a misrouted large file rather than silently mis-splitting it.
@@ -12,10 +12,10 @@ import os
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
-pytest.importorskip("xml_succinct")
+pytest.importorskip("superxml")
 
 from pyspark.sql import SparkSession  # noqa: E402
-from xml_succinct import read_many_small_files  # noqa: E402
+from superxml import read_many_small_files  # noqa: E402
 
 DOC = (
     b"<dblp>\n"
@@ -36,7 +36,7 @@ COLUMNS = [
 def spark():
     s = (
         SparkSession.builder.master("local[2]")
-        .appName("xmlsuccinct-binary-reader-test")
+        .appName("superxml-binary-reader-test")
         .config("spark.sql.shuffle.partitions", "2")
         .getOrCreate()
     )
@@ -68,9 +68,9 @@ def test_reads_many_small_files_correctly(spark, tmp_path):
 def test_matches_normal_datasource_reader(spark, tmp_path):
     import json
 
-    from xml_succinct import XmlSuccinctSource
+    from superxml import SuperXmlSource
 
-    spark.dataSource.register(XmlSuccinctSource)
+    spark.dataSource.register(SuperXmlSource)
     for i in range(3):
         _write(tmp_path, f"g{i}.xml", DOC)
 
@@ -78,7 +78,7 @@ def test_matches_normal_datasource_reader(spark, tmp_path):
         [{"name": n, "kind": k, "path": p, "attr": a, "type": t} for n, k, p, a, t in COLUMNS]
     )
     normal = (
-        spark.read.format("xmlsuccinct")
+        spark.read.format("superxml")
         .option("rowTag", "article")
         .option("columns", columns_json)
         .load(str(tmp_path))
