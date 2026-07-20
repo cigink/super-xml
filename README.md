@@ -96,6 +96,29 @@ reader runs on an executor with no `SparkSession`, so it can't invoke
 `binaryFile` itself — that must happen on the driver. `read` hides that split
 behind one flag. You can still call either underlying reader directly.
 
+### Which do I use?
+
+| your input | flag | what happens |
+|---|---|---|
+| one big file, or a few big files | default (`many_small_files=False`) | each file is byte-range split across executors |
+| a directory of **uniformly small** files | `many_small_files=True` | whole-file reads via `binaryFile`, ~3.2× faster on 65k files |
+| **mixed** small + huge files | default (`many_small_files=False`) | per-file routing: small files bin-packed together, huge files split — all into one DataFrame |
+
+Rule of thumb: **reach for `many_small_files=True` only when every file is
+small** (comfortably under one executor's memory). For anything else — a single
+huge file, or a directory that mixes small and huge — use the default; it is the
+only path that decides *per file*.
+
+Why the flag is not "auto": the fast path loads each file **whole** into one
+task (no byte-range splitting), so it cannot handle a file bigger than a task's
+memory. It guards against this — with `many_small_files=True`, a single file
+over `max_file_bytes` (default 256 MB) **raises `ValueError`** and points you at
+the default reader, rather than silently OOM-ing. (Setting `skip_size_stats=True`
+removes that guard *and* the guard's one-time size scan — only do that when you
+already know every file is small.) The default DataSource has no such limit: its
+driver-side router bin-packs the small files and byte-range-splits the huge ones
+in the same pass, so a mixed directory "just works".
+
 ## Build & test (from source)
 
 Building from source needs the sibling Rust crate `xml-dom-compress` checked
